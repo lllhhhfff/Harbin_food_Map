@@ -22,7 +22,6 @@ const FIELD_LABELS = {
   position: '位置',
 };
 
-let mainWindow = null;
 let adminWindow = null;
 
 function getBaseDir() {
@@ -90,9 +89,9 @@ function getMapSize() {
     const meta = JSON.parse(
       fs.readFileSync(path.join(__dirname, 'assets', 'map-meta.json'), 'utf8')
     );
-    return { width: Number(meta.width) || 0, height: Number(meta.height) || 0 };
+    return { width: Number(meta.width) || 6912, height: Number(meta.height) || 6912 };
   } catch {
-    return { width: 0, height: 0 };
+    return { width: 6912, height: 6912 };
   }
 }
 
@@ -118,6 +117,20 @@ function writeJsonFile(file, data) {
 
 function writeMarkers(markers) {
   writeJsonFile(getDataFile(), markers);
+}
+
+function ensureLocalData() {
+  try {
+    if (fs.existsSync(getDataFile())) return;
+    const repoRoot = findRepoRoot();
+    if (!repoRoot) return;
+    const sharedFile = getSharedFile(repoRoot);
+    if (!fs.existsSync(sharedFile)) return;
+    const shared = readMarkerFile(sharedFile);
+    if (shared) writeMarkers(shared);
+  } catch {
+    return;
+  }
 }
 
 function validateFields(payload) {
@@ -309,12 +322,6 @@ async function runGit(repoRoot, args) {
   return `${stdout || ''}${stderr || ''}`.trim();
 }
 
-function notifyMarkersChanged() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('markers:changed');
-  }
-}
-
 async function getAdminState() {
   const localMarkers = readMarkers();
   const repoRoot = findRepoRoot();
@@ -356,72 +363,6 @@ async function getAdminState() {
     ownChanges,
   };
 }
-
-ipcMain.handle('markers:list', () => {
-  try {
-    return { ok: true, data: readMarkers() };
-  } catch (err) {
-    return { ok: false, error: `读取数据失败: ${err.message}` };
-  }
-});
-
-ipcMain.handle('markers:add', (event, payload) => {
-  try {
-    const checked = validateMarker(payload);
-    if (checked.error) return { ok: false, error: checked.error };
-
-    const markers = readMarkers();
-    const maxId = markers.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0);
-    const marker = {
-      id: maxId + 1,
-      name: checked.name,
-      note: checked.note,
-      category: checked.category,
-      author: checked.author ?? '',
-      x: checked.x,
-      y: checked.y,
-      createdAt: new Date().toISOString(),
-    };
-    markers.push(marker);
-    writeMarkers(markers);
-    return { ok: true, data: marker };
-  } catch (err) {
-    return { ok: false, error: `保存失败: ${err.message}` };
-  }
-});
-
-ipcMain.handle('markers:update', (event, payload) => {
-  try {
-    const id = Number(payload?.id);
-    const markers = readMarkers();
-    const index = markers.findIndex((item) => Number(item.id) === id);
-    if (index === -1) return { ok: false, error: '标记不存在或已被删除' };
-
-    const fields = validateFields(payload);
-    if (fields.error) return { ok: false, error: fields.error };
-
-    markers[index] = { ...markers[index], ...fields };
-    writeMarkers(markers);
-    return { ok: true, data: markers[index] };
-  } catch (err) {
-    return { ok: false, error: `保存失败: ${err.message}` };
-  }
-});
-
-ipcMain.handle('markers:delete', (event, id) => {
-  try {
-    const targetId = Number(id);
-    const markers = readMarkers();
-    const remaining = markers.filter((item) => Number(item.id) !== targetId);
-    if (remaining.length === markers.length) {
-      return { ok: false, error: '标记不存在或已被删除' };
-    }
-    writeMarkers(remaining);
-    return { ok: true, data: { id: targetId } };
-  } catch (err) {
-    return { ok: false, error: `删除失败: ${err.message}` };
-  }
-});
 
 ipcMain.handle('admin:state', async () => {
   try {
@@ -490,7 +431,6 @@ ipcMain.handle('admin:approve', (event, payload) => {
 
     if (applied > 0) {
       writeMarkers(markers);
-      notifyMarkersChanged();
     }
     return { ok: true, applied, skipped };
   } catch (err) {
@@ -594,7 +534,7 @@ ipcMain.handle('admin:importFile', async () => {
   try {
     const parent = adminWindow && !adminWindow.isDestroyed() ? adminWindow : undefined;
     const result = await dialog.showOpenDialog(parent, {
-      title: '选择提交文件（markers.json）',
+      title: '选择用户提交文件（提交-XXX.json 或 markers.json）',
       filters: [{ name: 'JSON 文件', extensions: ['json'] }],
       properties: ['openFile'],
     });
@@ -637,40 +577,6 @@ ipcMain.handle('admin:chooseRepo', async () => {
   }
 });
 
-ipcMain.handle('admin:open', () => {
-  createAdminWindow();
-  return { ok: true };
-});
-
-function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 840,
-    minWidth: 900,
-    minHeight: 600,
-    title: '哈尔滨美食地图',
-    backgroundColor: '#e9eef3',
-    icon: path.join(__dirname, 'assets', 'icon.png'),
-    autoHideMenuBar: true,
-    show: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
-
-  mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('closed', () => {
-    mainWindow = null;
-  });
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event) => event.preventDefault());
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-
-  return mainWindow;
-}
-
 function createAdminWindow() {
   if (adminWindow && !adminWindow.isDestroyed()) {
     if (adminWindow.isMinimized()) adminWindow.restore();
@@ -680,11 +586,11 @@ function createAdminWindow() {
   }
 
   adminWindow = new BrowserWindow({
-    width: 1080,
-    height: 820,
+    width: 1100,
+    height: 840,
     minWidth: 880,
     minHeight: 620,
-    title: '哈尔滨美食地图 · 管理员界面',
+    title: '哈尔滨美食地图 · 管理端',
     backgroundColor: '#f5f6f8',
     icon: path.join(__dirname, 'assets', 'icon.png'),
     autoHideMenuBar: true,
@@ -712,7 +618,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
+    const win = BrowserWindow.getAllWindows()[0];
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();
@@ -721,18 +627,11 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
-    const adminOnly = process.argv.includes('--admin');
-    if (adminOnly) {
-      createAdminWindow();
-    } else {
-      createWindow();
-    }
+    ensureLocalData();
+    createAdminWindow();
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        if (process.argv.includes('--admin')) createAdminWindow();
-        else createWindow();
-      }
+      if (BrowserWindow.getAllWindows().length === 0) createAdminWindow();
     });
   });
 

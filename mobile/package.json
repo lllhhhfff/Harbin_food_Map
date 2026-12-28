@@ -1,0 +1,11 @@
+{
+  "name": "harbin-food-map-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "哈尔滨美食地图 · 手机使用者端（Android）",
+  "scripts": {
+    "prepare:www": "node scripts/prepare.mjs",
+    "build:apk": "node scripts/build-apk.mjs",
+    "test:smoke": "node scripts/run-smoke.mjs"
+  }
+}

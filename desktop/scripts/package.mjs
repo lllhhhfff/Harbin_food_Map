@@ -9,16 +9,12 @@ const ROOT_DIR = path.resolve(DESKTOP_DIR, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 
 async function main() {
-  if (!fs.existsSync(path.join(DESKTOP_DIR, 'assets', 'harbin-map.jpg'))) {
-    throw new Error('缺少地图图片，请先运行 npm run build:map');
-  }
-
   const appPaths = await packager({
     dir: DESKTOP_DIR,
     out: DIST_DIR,
-    name: 'HarbinMap',
-    executableName: '哈尔滨美食地图',
-    appVersion: '1.0.0',
+    name: 'HarbinMap-Admin',
+    executableName: '哈尔滨美食地图-管理员',
+    appVersion: '1.1.0',
     platform: 'win32',
     arch: 'x64',
     overwrite: true,
@@ -27,10 +23,10 @@ async function main() {
     icon: path.join(DESKTOP_DIR, 'assets', 'icon.ico'),
     win32metadata: {
       CompanyName: 'HarbinMap',
-      FileDescription: '哈尔滨美食地图',
-      ProductName: '哈尔滨美食地图',
-      InternalName: 'HarbinMap',
-      OriginalFilename: '哈尔滨美食地图.exe',
+      FileDescription: '哈尔滨美食地图-管理端',
+      ProductName: '哈尔滨美食地图-管理端',
+      InternalName: 'HarbinMapAdmin',
+      OriginalFilename: '哈尔滨美食地图-管理员.exe',
     },
     ignore: [
       /^\/scripts($|\/)/,
@@ -40,7 +36,7 @@ async function main() {
     ],
   });
 
-  console.log('打包完成:');
+  console.log('管理端打包完成:');
   for (const p of appPaths) console.log('  ' + p);
 }
 

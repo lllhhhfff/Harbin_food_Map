@@ -87,39 +87,22 @@ function setupFixtures() {
   fs.writeFileSync(DATA_FILE, JSON.stringify(local, null, 2) + '\n', 'utf8');
   fs.writeFileSync(CONFIG_FILE, JSON.stringify({ repoPath: WORK_DIR }, null, 2) + '\n', 'utf8');
 
+  // 模拟手机用户导出的提交-小明.json
   const submission = [
     { ...local[0], name: '老张烧烤(小明改)', note: '原备注' },
     { ...local[1], author: '小明' },
     m(5, '小明推荐红肠', 'food', '好吃', '小明', 5000, 5000),
   ];
-  fs.writeFileSync(path.join(INBOX_DIR, '小明.json'), JSON.stringify(submission, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(path.join(INBOX_DIR, '提交-小明.json'), JSON.stringify(submission, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(INBOX_DIR, '一致.json'), JSON.stringify(local, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(INBOX_DIR, '坏文件.json'), '{"not":"an array"}', 'utf8');
 }
 
-function waitForLoad(win) {
-  return new Promise((resolve) => {
-    if (!win.webContents.isLoading()) return resolve();
-    win.webContents.once('did-finish-load', resolve);
-  });
-}
+async function run(win, report) {
+  const js = (code) => win.webContents.executeJavaScript(code, true);
 
-async function runMainTests(mainWin, adminWin, report) {
-  const mainJs = (code) => mainWin.webContents.executeJavaScript(code, true);
-  const adminJs = (code) => adminWin.webContents.executeJavaScript(code, true);
-
-  report.initialPins = await mainJs(`new Promise((resolve) => {
-    const start = Date.now();
-    const tick = () => {
-      const n = document.querySelectorAll('.leaflet-marker-icon.pin-icon').length;
-      if (n > 0 || Date.now() - start > 3000) resolve(n);
-      else setTimeout(tick, 100);
-    };
-    tick();
-  })`);
-
-  report.state1 = await mainJs(`window.adminAPI.getState()`);
-  const sub1 = report.state1.submissions.find((s) => s.file === '小明.json');
+  report.state1 = await js(`window.adminAPI.getState()`);
+  const sub1 = report.state1.submissions.find((s) => s.file === '提交-小明.json');
   report.sub1Items = sub1 ? sub1.items.map((i) => i.key) : null;
   report.sub1Missing = sub1 ? sub1.missingLocal : null;
   report.sub1UpdateFields = sub1 ? sub1.items.find((i) => i.type === 'update')?.fields.map((f) => f.field) : null;
@@ -127,7 +110,7 @@ async function runMainTests(mainWin, adminWin, report) {
   report.state1Processed = report.state1.processedSubmissions;
   report.state1Files = report.state1.submissions.map((s) => s.file);
 
-  await adminJs(`new Promise((resolve) => {
+  await js(`new Promise((resolve) => {
     const start = Date.now();
     const tick = () => {
       if ((document.querySelector('#inbox-list .card') && document.querySelector('#own-list input[data-key]')) || Date.now() - start > 4000) resolve(true);
@@ -136,39 +119,36 @@ async function runMainTests(mainWin, adminWin, report) {
     tick();
   })`);
 
-  report.adminCards = await adminJs(`document.querySelectorAll('#inbox-list .card').length`);
-  report.adminOwnItems = await adminJs(`document.querySelectorAll('#own-list input[data-key]').length`);
+  report.adminTitle = await js(`document.querySelector('h1')?.textContent ?? null`);
+  report.adminCards = await js(`document.querySelectorAll('#inbox-list .card').length`);
+  report.adminOwnItems = await js(`document.querySelectorAll('#own-list input[data-key]').length`);
 
-  // selective approve in XiaoMing card: uncheck update id 2 (author change)
-  report.approve1 = await adminJs(`(async () => {
-    const card = [...document.querySelectorAll('#inbox-list .card')].find((c) => c.querySelector('.card-title')?.textContent === '小明.json');
+  report.approve1 = await js(`(async () => {
+    const card = [...document.querySelectorAll('#inbox-list .card')].find((c) => c.querySelector('.card-title')?.textContent === '提交-小明.json');
     if (!card) return { ok: false, err: 'no card' };
     for (const input of card.querySelectorAll('input[data-key]')) {
       if (input.dataset.key.startsWith('update:2:')) input.checked = false;
     }
     card.querySelector('.card-actions .btn-primary').click();
-    await new Promise((r) => setTimeout(r, 900));
+    await new Promise((r) => setTimeout(r, 1200));
     return { ok: true, message: document.getElementById('message')?.textContent || '' };
   })()`);
   report.localAfterApprove1 = readLocal();
-  report.pinsAfterApprove1 = await mainJs(`document.querySelectorAll('.leaflet-marker-icon.pin-icon').length`);
-  report.state2 = await mainJs(`window.adminAPI.getState()`);
-  const sub2 = report.state2.submissions.find((s) => s.file === '小明.json');
+  report.state2 = await js(`window.adminAPI.getState()`);
+  const sub2 = report.state2.submissions.find((s) => s.file === '提交-小明.json');
   report.sub2ItemKeys = sub2 ? sub2.items.map((i) => i.key) : [];
 
-  // approve the remaining item (author change on id 2)
-  report.approve2 = await adminJs(`(async () => {
-    const card = [...document.querySelectorAll('#inbox-list .card')].find((c) => c.querySelector('.card-title')?.textContent === '小明.json');
+  report.approve2 = await js(`(async () => {
+    const card = [...document.querySelectorAll('#inbox-list .card')].find((c) => c.querySelector('.card-title')?.textContent === '提交-小明.json');
     if (!card) return { ok: false, err: 'no card' };
     card.querySelector('.card-actions .btn-primary').click();
-    await new Promise((r) => setTimeout(r, 900));
+    await new Promise((r) => setTimeout(r, 1200));
     return { ok: true, message: document.getElementById('message')?.textContent || '' };
   })()`);
   report.localAfterApprove2 = readLocal();
-  report.state3Files = (await mainJs(`window.adminAPI.getState()`)).submissions.map((s) => s.file);
+  report.state3Files = (await js(`window.adminAPI.getState()`)).submissions.map((s) => s.file);
 
-  // upload: uncheck delete:3 first, keep update:1 and add:4
-  report.upload1 = await adminJs(`(async () => {
+  report.upload1 = await js(`(async () => {
     const del = document.querySelector('#own-list input[data-key="delete:3"]');
     if (!del) return { ok: false, err: 'no delete checkbox' };
     del.checked = false;
@@ -186,10 +166,9 @@ async function runMainTests(mainWin, adminWin, report) {
   })()`);
   report.workSharedAfter1 = readWorkShared();
   report.remoteSharedAfter1 = readRemoteShared();
-  report.state4OwnKeys = (await mainJs(`window.adminAPI.getState()`)).ownChanges.map((c) => c.key);
+  report.state4OwnKeys = (await js(`window.adminAPI.getState()`)).ownChanges.map((c) => c.key);
 
-  // upload remaining delete:3
-  report.upload2 = await adminJs(`(async () => {
+  report.upload2 = await js(`(async () => {
     const del = document.querySelector('#own-list input[data-key="delete:3"]');
     if (!del) return { ok: false, err: 'no delete checkbox after first upload' };
     del.checked = true;
@@ -201,7 +180,7 @@ async function runMainTests(mainWin, adminWin, report) {
     return { ok: true, message: document.getElementById('message')?.textContent || '', log: document.getElementById('upload-log')?.textContent || '' };
   })()`);
   report.remoteSharedAfter2 = readRemoteShared();
-  report.state5OwnKeys = (await mainJs(`window.adminAPI.getState()`)).ownChanges.map((c) => c.key);
+  report.state5OwnKeys = (await js(`window.adminAPI.getState()`)).ownChanges.map((c) => c.key);
   report.gitLog = git(WORK_DIR, ['log', '--oneline', '-3']);
   report.remoteGitLog = git(REMOTE_DIR, ['log', '--oneline', 'main', '-3']);
   report.consoleLogs = CONSOLE_LOGS;
@@ -223,38 +202,32 @@ async function main() {
   });
 
   await app.whenReady();
-  const mainStart = Date.now();
-  while (!windows[0] && Date.now() - mainStart < 5000) await sleep(100);
-  const mainWin = windows[0];
-  if (!mainWin) throw new Error('main window did not open');
-  await waitForLoad(mainWin);
-
-  await mainWin.webContents.executeJavaScript(`window.harbinAPI.openAdmin()`, true);
-  const adminStart = Date.now();
-  while (!windows[1] && Date.now() - adminStart < 5000) await sleep(100);
-  if (!windows[1]) throw new Error('admin window did not open');
-  const adminWin = windows[1];
-  await waitForLoad(adminWin);
+  const start = Date.now();
+  while (!windows[0] && Date.now() - start < 5000) await sleep(100);
+  const win = windows[0];
+  if (!win) throw new Error('admin window did not open');
+  if (win.webContents.isLoading()) {
+    await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
+  }
   await sleep(500);
 
   const report = {};
-  await runMainTests(mainWin, adminWin, report);
+  await run(win, report);
+  await sleep(200);
 
-  const local = readLocal();
   const byId = (arr, id) => arr.find((x) => Number(x.id) === id);
-  const ownFirst = report.state1OwnKeys;
   const remoteAfter1 = report.remoteSharedAfter1;
   const remoteAfter2 = report.remoteSharedAfter2;
 
   const ok =
-    report.initialPins === 3 &&
     report.state1.repoRoot === WORK_DIR &&
     report.state1Processed === 1 &&
-    report.state1Files.includes('小明.json') && report.state1Files.includes('坏文件.json') &&
+    report.state1Files.includes('提交-小明.json') && report.state1Files.includes('坏文件.json') &&
     JSON.stringify(report.sub1Items.slice().sort()) === JSON.stringify(['add:2', 'update:1:0', 'update:2:1']) &&
     report.sub1Missing === 1 &&
     Array.isArray(report.sub1UpdateFields) && report.sub1UpdateFields.includes('name') &&
-    JSON.stringify(ownFirst) === JSON.stringify(['update:1', 'add:4', 'delete:3']) &&
+    JSON.stringify(report.state1OwnKeys) === JSON.stringify(['update:1', 'add:4', 'delete:3']) &&
+    report.adminTitle === '哈尔滨美食地图 · 管理端' &&
     report.adminCards === 2 && report.adminOwnItems === 3 &&
     report.approve1.ok === true &&
     byId(report.localAfterApprove1, 1)?.name === '老张烧烤(小明改)' &&
@@ -263,12 +236,11 @@ async function main() {
     report.localAfterApprove1.length === 4 &&
     byId(report.localAfterApprove1, 5)?.name === '小明推荐红肠' &&
     byId(report.localAfterApprove1, 5)?.author === '小明' &&
-    report.pinsAfterApprove1 === 4 &&
     JSON.stringify(report.sub2ItemKeys) === JSON.stringify(['update:2:1']) &&
     report.approve2.ok === true &&
     byId(report.localAfterApprove2, 2)?.author === '小明' &&
     report.localAfterApprove2.length === 4 &&
-    report.state3Files.includes('小明.json') === false &&
+    report.state3Files.includes('提交-小明.json') === false &&
     report.upload1.ok === true &&
     report.upload1.log.includes('[git push] ok') &&
     report.workSharedAfter1.length === 5 &&

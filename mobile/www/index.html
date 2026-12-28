@@ -2,8 +2,8 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline' file:; script-src 'self' file:">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>哈尔滨美食地图</title>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="style.css">
@@ -13,12 +13,13 @@
 
   <aside class="panel">
     <h1>哈尔滨美食地图</h1>
-    <p class="hint">点击地图任意位置添加标记<br>滚轮缩放 · 拖动平移</p>
+    <p class="hint">点击地图任意位置添加标记<br>双指缩放 · 拖动平移</p>
     <ul class="legend">
       <li><span class="dot dot-food"></span>美食</li>
       <li><span class="dot dot-fun"></span>好玩</li>
     </ul>
-    <button type="button" id="open-admin" class="panel-btn">管理员界面</button>
+    <button type="button" id="export-btn" class="panel-btn panel-btn-primary">提交给管理员</button>
+    <p id="export-hint" class="export-hint" hidden></p>
   </aside>
 
   <template id="form-template">

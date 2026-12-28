@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>哈尔滨美食地图 · 管理员界面</title>
+  <title>哈尔滨美食地图 · 管理端</title>
   <link rel="stylesheet" href="admin.css">
 </head>
 <body>
   <header class="topbar">
     <div>
-      <h1>管理员界面</h1>
-      <p class="subtitle">审核别人提交的修改，批准后合并，并上传到 GitHub 项目</p>
+      <h1>哈尔滨美食地图 · 管理端</h1>
+      <p class="subtitle">审核手机用户提交的标记修改，批准后合并，并统一上传到 GitHub 项目</p>
     </div>
     <button type="button" id="btn-refresh" class="btn btn-light">刷新</button>
   </header>
@@ -30,7 +30,7 @@
       <div class="section-head">
         <div>
           <h2>一、收件箱提交</h2>
-          <p class="section-desc">让朋友把其软件目录下的 data\markers.json 发给你，改名为「对方姓名.json」放进 inbox 文件夹，或点「导入提交文件…」。勾选可以接受的改动后点「批准选中项」，会合并到你的本地数据（新增标记会自动分配新编号）。</p>
+          <p class="section-desc">手机用户点击「提交给管理员」后会导出「提交-XXX-日期.json」，对方通过微信/QQ 把文件发给你。把文件放进 inbox 文件夹，或点「导入提交文件…」直接选择文件（也可放入对方软件目录下的 data\markers.json）。勾选可以接受的改动后点「批准选中项」，会合并到管理端本地数据（新增标记会自动分配新编号）。</p>
         </div>
         <div class="section-actions">
           <button type="button" id="btn-import" class="btn btn-primary">导入提交文件…</button>

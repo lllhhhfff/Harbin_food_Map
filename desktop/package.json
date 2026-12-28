@@ -1,15 +1,14 @@
 {
-  "name": "harbin-food-map",
-  "productName": "哈尔滨美食地图",
-  "version": "1.0.0",
+  "name": "harbin-food-map-admin",
+  "productName": "哈尔滨美食地图-管理端",
+  "version": "1.1.0",
   "private": true,
-  "description": "哈尔滨美食地图（离线版）",
+  "description": "哈尔滨美食地图 · 管理端（审核用户提交、合并并上传 GitHub）",
   "main": "main.js",
   "scripts": {
     "build:map": "node scripts/build-map.mjs",
     "build:icon": "node scripts/build-icon.mjs",
     "start": "electron .",
-    "test:smoke": "electron scripts/smoke-test.cjs",
     "test:admin": "electron scripts/admin-smoke.cjs",
     "package": "node scripts/package.mjs"
   },

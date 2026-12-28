@@ -1,6 +1,75 @@
 const MAP_WIDTH = 6912;
 const MAP_HEIGHT = 6912;
 const CATEGORY_LABEL = { food: '美食', fun: '好玩' };
+const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
+const STORAGE_KEY = 'harbin-food-map-markers';
+const bridge = window.HarbinBridge || null;
+
+let markers = [];
+
+function loadMarkers() {
+  let raw = null;
+  if (bridge) {
+    try {
+      raw = bridge.listMarkers();
+    } catch {
+      raw = null;
+    }
+  } else {
+    try {
+      raw = localStorage.getItem(STORAGE_KEY);
+    } catch {
+      raw = null;
+    }
+  }
+  try {
+    const parsed = JSON.parse(raw ?? '[]');
+    markers = Array.isArray(parsed)
+      ? parsed.filter((item) => item && Number.isFinite(Number(item.id)))
+      : [];
+  } catch {
+    markers = [];
+  }
+}
+
+function commit(nextList) {
+  const json = JSON.stringify(nextList, null, 2) + '\n';
+  if (bridge) {
+    try {
+      if (!bridge.saveMarkers(json)) return false;
+    } catch {
+      return false;
+    }
+  } else {
+    try {
+      localStorage.setItem(STORAGE_KEY, json);
+    } catch {
+      return false;
+    }
+  }
+  markers = nextList;
+  return true;
+}
+
+function nextId() {
+  return markers.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
+}
+
+function loadAuthor() {
+  try {
+    return localStorage.getItem(AUTHOR_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveAuthor(author) {
+  try {
+    if (author) localStorage.setItem(AUTHOR_STORAGE_KEY, author);
+  } catch {
+    return;
+  }
+}
 
 const map = L.map('map', {
   crs: L.CRS.Simple,
@@ -16,13 +85,12 @@ const map = L.map('map', {
 
 const bounds = L.latLngBounds([0, 0], [MAP_HEIGHT, MAP_WIDTH]);
 
-L.imageOverlay('../assets/harbin-map.jpg', bounds, { alt: '哈尔滨市区地图' }).addTo(map);
+L.imageOverlay('assets/harbin-map.jpg', bounds, { alt: '哈尔滨市区地图' }).addTo(map);
 map.setMaxBounds(bounds);
 map.attributionControl.setPrefix(false);
 map.attributionControl.addAttribution('地图数据 © 高德地图');
 
 const INITIAL_ZOOM_BONUS = 0.5;
-
 let viewInitialized = false;
 
 function syncViewToContainer() {
@@ -66,6 +134,8 @@ function pinIcon(category, isDraft = false) {
     popupAnchor: [0, -36],
   });
 }
+
+const markerLayers = new Map();
 
 function createInfoContent(marker, layer) {
   const wrap = document.createElement('div');
@@ -122,56 +192,69 @@ function createInfoContent(marker, layer) {
   return wrap;
 }
 
-const markerLayers = new Map();
-
-function addMarker(marker) {
+function addMarkerLayer(marker) {
   const layer = L.marker(xyToLatLng(marker.x, marker.y), { icon: pinIcon(marker.category) }).addTo(map);
   layer.bindPopup(createInfoContent(marker, layer));
-  markerLayers.set(marker.id, layer);
+  markerLayers.set(Number(marker.id), layer);
   return layer;
 }
 
-async function listMarkers() {
-  if (!window.harbinAPI) throw new Error('请在桌面软件中打开');
-  const res = await window.harbinAPI.listMarkers();
-  if (!res.ok) throw new Error(res.error || '加载标记失败');
-  return res.data;
-}
-
-async function createMarker(payload) {
-  const res = await window.harbinAPI.addMarker(payload);
-  if (!res.ok) throw new Error(res.error || '保存失败，请稍后重试');
-  return res.data;
-}
-
-async function updateMarker(payload) {
-  const res = await window.harbinAPI.updateMarker(payload);
-  if (!res.ok) throw new Error(res.error || '保存失败，请稍后重试');
-  return res.data;
-}
-
-async function deleteMarker(id) {
-  const res = await window.harbinAPI.deleteMarker(id);
-  if (!res.ok) throw new Error(res.error || '删除失败，请稍后重试');
-  return res.data;
-}
-
-const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
-
-function loadAuthor() {
-  try {
-    return localStorage.getItem(AUTHOR_STORAGE_KEY) || '';
-  } catch {
-    return '';
+function removeMarkerLayer(id) {
+  const layer = markerLayers.get(Number(id));
+  if (layer) {
+    map.removeLayer(layer);
+    markerLayers.delete(Number(id));
   }
 }
 
-function saveAuthor(author) {
-  try {
-    if (author) localStorage.setItem(AUTHOR_STORAGE_KEY, author);
-  } catch {
+function renderMarkers() {
+  map.closePopup();
+  for (const layer of markerLayers.values()) map.removeLayer(layer);
+  markerLayers.clear();
+  for (const marker of markers) addMarkerLayer(marker);
+}
+
+function showExportHint(text, isError = false) {
+  const hint = document.getElementById('export-hint');
+  if (!hint) return;
+  hint.hidden = false;
+  hint.textContent = text;
+  hint.className = isError ? 'export-hint export-hint-error' : 'export-hint';
+}
+
+function formatStamp(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+function exportSubmission() {
+  const author = loadAuthor() || '匿名';
+  const safeAuthor = author.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20) || '匿名';
+  const fileName = `提交-${safeAuthor}-${formatStamp(new Date())}.json`;
+  const json = JSON.stringify(markers, null, 2) + '\n';
+
+  if (bridge) {
+    let message = '';
+    try {
+      message = bridge.exportSubmission(json, fileName) || '';
+    } catch {
+      message = '';
+    }
+    if (message) {
+      showExportHint(message);
+    } else {
+      showExportHint(`已生成提交文件：${fileName}，请在微信/QQ 中通过「文件」发送给管理员`);
+    }
     return;
   }
+
+  const blob = new Blob([json], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  showExportHint(`已导出提交文件：${fileName}`);
 }
 
 function buildForm({ initial = {}, submitText = '保存标记', onSubmit, onCancel }) {
@@ -236,7 +319,7 @@ function openAddForm(latlng) {
   const popup = L.popup({
     closeOnClick: true,
     autoClose: true,
-    minWidth: 240,
+    minWidth: 230,
     maxWidth: 280,
   }).setLatLng(latlng);
 
@@ -248,13 +331,24 @@ function openAddForm(latlng) {
   const { form, nameInput } = buildForm({
     initial: { author: loadAuthor() },
     onSubmit: async (payload) => {
-      const created = await createMarker({ ...payload, ...latLngToXY(latlng) });
+      const { x, y } = latLngToXY(latlng);
+      const created = {
+        id: nextId(),
+        name: payload.name,
+        note: payload.note,
+        category: payload.category,
+        author: payload.author,
+        x: Math.round(x),
+        y: Math.round(y),
+        createdAt: new Date().toISOString(),
+      };
+      if (!commit(markers.concat([created]))) throw new Error('保存失败，请重试');
       saveAuthor(payload.author);
       saved = true;
       map.removeLayer(draft);
       draftMarker = null;
       map.closePopup(popup);
-      addMarker(created).openPopup();
+      addMarkerLayer(created).openPopup();
     },
     onCancel: () => map.closePopup(popup),
   });
@@ -269,7 +363,7 @@ function openEditForm(marker, layer) {
   const popup = L.popup({
     closeOnClick: true,
     autoClose: true,
-    minWidth: 240,
+    minWidth: 230,
     maxWidth: 280,
   }).setLatLng(layer.getLatLng());
 
@@ -277,7 +371,16 @@ function openEditForm(marker, layer) {
     initial: marker,
     submitText: '保存修改',
     onSubmit: async (payload) => {
-      const updated = await updateMarker({ id: marker.id, ...payload });
+      const updated = {
+        name: payload.name,
+        note: payload.note,
+        category: payload.category,
+        author: payload.author,
+      };
+      const nextList = markers.map((item) =>
+        Number(item.id) === Number(marker.id) ? { ...item, ...updated } : item
+      );
+      if (!commit(nextList)) throw new Error('保存失败，请重试');
       saveAuthor(payload.author);
       Object.assign(marker, updated);
       layer.setIcon(pinIcon(marker.category));
@@ -335,18 +438,17 @@ function confirmDelete(marker, layer) {
     errorEl.hidden = true;
     deleteBtn.disabled = true;
     deleteBtn.textContent = '删除中…';
-    try {
-      await deleteMarker(marker.id);
-      markerLayers.delete(marker.id);
-      map.removeLayer(layer);
-      map.closePopup(popup);
-    } catch (err) {
-      errorEl.textContent = err.message;
+    const nextList = markers.filter((item) => Number(item.id) !== Number(marker.id));
+    if (!commit(nextList)) {
+      errorEl.textContent = '删除失败，请重试';
       errorEl.hidden = false;
       deleteBtn.disabled = false;
       deleteBtn.textContent = '删除';
       popup.update();
+      return;
     }
+    removeMarkerLayer(marker.id);
+    map.closePopup(popup);
   });
 
   actions.append(cancelBtn, deleteBtn);
@@ -364,28 +466,7 @@ map.on('click', (event) => {
   openAddForm(event.latlng);
 });
 
-async function reloadMarkers() {
-  map.closePopup();
-  for (const layer of markerLayers.values()) map.removeLayer(layer);
-  markerLayers.clear();
-  const markers = await listMarkers();
-  markers.forEach(addMarker);
-}
+document.getElementById('export-btn').addEventListener('click', exportSubmission);
 
-reloadMarkers().catch((err) => {
-  const hint = document.querySelector('.panel .hint');
-  if (hint) hint.textContent = err.message;
-});
-
-if (window.harbinAPI?.onMarkersChanged) {
-  window.harbinAPI.onMarkersChanged(() => {
-    reloadMarkers().catch(() => {});
-  });
-}
-
-const openAdminBtn = document.getElementById('open-admin');
-if (openAdminBtn) {
-  openAdminBtn.addEventListener('click', () => {
-    window.harbinAPI?.openAdmin?.();
-  });
-}
+loadMarkers();
+renderMarkers();

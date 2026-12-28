@@ -93,6 +93,52 @@ body {
   background: #e9ecef;
 }
 
+.panel-btn-primary {
+  margin-top: 12px;
+  padding: 9px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  background: #e8590c;
+}
+
+.panel-btn-primary:hover {
+  background: #d9480f;
+}
+
+.panel-btn-primary:active {
+  background: #c2410c;
+}
+
+.export-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #2b8a3e;
+  word-break: break-all;
+  user-select: text;
+}
+
+.export-hint-error {
+  color: #e03131;
+}
+
+button,
+.leaflet-control-zoom a,
+.leaflet-popup-close-button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.marker-form .btn,
+.link-btn {
+  min-height: 32px;
+}
+
+.marker-form input[type="text"],
+.marker-form textarea {
+  font-size: 14px;
+}
+
 .pin-icon {
   background: transparent;
   border: none;
