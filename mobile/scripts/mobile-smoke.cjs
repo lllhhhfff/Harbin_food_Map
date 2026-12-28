@@ -174,6 +174,35 @@ async function run(win) {
     return { ok: true, confirmTitle, badge: document.getElementById('mode-badge').textContent, hint: window.__t.hint(), exportHidden: document.getElementById('export-btn').hidden };
   })()`);
 
+  // 添加框关闭方式：收起按钮 / 点击遮罩 / 返回键处理
+  report.sheetClose = await js(`(async () => {
+    window.__t.clickMap(350, 700);
+    await new Promise((r) => setTimeout(r, 300));
+    const title = window.__t.sheetTitle();
+    const closeBtn = window.__t.sheetBtn('收起');
+    const closeExists = !!closeBtn;
+    if (closeBtn) closeBtn.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const closedByBtn = !window.__t.sheetVisible();
+
+    window.__t.clickMap(350, 700);
+    await new Promise((r) => setTimeout(r, 300));
+    const openBeforeOverlay = window.__t.sheetVisible();
+    const ov = document.getElementById('sheet-overlay');
+    ov.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    const closedByOverlay = !window.__t.sheetVisible();
+
+    window.__t.clickMap(350, 700);
+    await new Promise((r) => setTimeout(r, 300));
+    const openBeforeBack = window.__t.sheetVisible();
+    const backHandled = window.__handleBack();
+    await new Promise((r) => setTimeout(r, 150));
+    const closedByBack = !window.__t.sheetVisible();
+    const backHandledWhenClosed = window.__handleBack();
+    return { title, closeExists, closedByBtn, openBeforeOverlay, closedByOverlay, openBeforeBack, backHandled, closedByBack, backHandledWhenClosed, sheetVisibleAfter: window.__t.sheetVisible() };
+  })()`);
+
   // 添加草稿
   report.addDraft = await js(`(async () => {
     window.__t.clickMap(350, 700);
@@ -359,6 +388,13 @@ async function run(win) {
     report.switchContributor.confirmTitle === '切换到添加者模式' &&
     report.switchContributor.badge === '添加者' && report.switchContributor.exportHidden === false &&
     report.switchContributor.hint && report.switchContributor.hint.text.includes('已切换到添加者模式') &&
+    report.sheetClose.title === '添加标记' && report.sheetClose.closeExists === true &&
+    report.sheetClose.closedByBtn === true &&
+    report.sheetClose.openBeforeOverlay === true && report.sheetClose.closedByOverlay === true &&
+    report.sheetClose.openBeforeBack === true && report.sheetClose.backHandled === true &&
+    report.sheetClose.closedByBack === true &&
+    report.sheetClose.backHandledWhenClosed === true &&
+    report.sheetClose.sheetVisibleAfter === false &&
     report.addDraft.ok === true && report.addDraft.title === '添加标记' &&
     report.addDraft.guessedArea && report.addDraft.guessedArea.length > 0 &&
     report.addDraft.sheetVisibleAfter === false &&

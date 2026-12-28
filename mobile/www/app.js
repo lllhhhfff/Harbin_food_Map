@@ -310,13 +310,18 @@ function openSheet(contentNode) {
   const overlay = document.getElementById('sheet-overlay');
   const sheet = document.getElementById('sheet');
   sheet.textContent = '';
+  sheet.appendChild(el('div', 'sheet-grip'));
   sheet.appendChild(contentNode);
+  sheet.scrollTop = 0;
   overlay.hidden = false;
 }
 
 function closeSheet() {
   const overlay = document.getElementById('sheet-overlay');
   const sheet = document.getElementById('sheet');
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
   if (overlay) overlay.hidden = true;
   if (sheet) sheet.textContent = '';
 }
@@ -331,9 +336,13 @@ function el(tag, className, text) {
 function createSheetHead(title) {
   const head = el('div', 'sheet-head');
   head.appendChild(el('h2', 'sheet-title', title));
-  const closeBtn = el('button', 'sheet-close', '×');
+  const closeBtn = el('button', 'sheet-close', '收起');
   closeBtn.type = 'button';
-  closeBtn.addEventListener('click', closeSheet);
+  closeBtn.setAttribute('aria-label', '收起');
+  closeBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    closeSheet();
+  });
   head.appendChild(closeBtn);
   return head;
 }
@@ -1202,10 +1211,42 @@ function bindPanelEvents() {
   document.getElementById('sync-btn').addEventListener('click', syncFromRemote);
   document.getElementById('export-btn').addEventListener('click', exportSubmission);
   const overlay = document.getElementById('sheet-overlay');
+  overlay.addEventListener('pointerdown', (event) => {
+    if (event.target === overlay) closeSheet();
+  });
   overlay.addEventListener('click', (event) => {
     if (event.target === overlay) closeSheet();
   });
+
+  const sheetEl = document.getElementById('sheet');
+  let dragStartY = null;
+  sheetEl.addEventListener('touchstart', (event) => {
+    dragStartY = event.touches.length === 1 && sheetEl.scrollTop <= 0 ? event.touches[0].clientY : null;
+  }, { passive: true });
+  sheetEl.addEventListener('touchmove', (event) => {
+    if (dragStartY === null || event.touches.length !== 1) return;
+    if (event.touches[0].clientY - dragStartY > 70) {
+      dragStartY = null;
+      closeSheet();
+    }
+  }, { passive: true });
+  sheetEl.addEventListener('touchend', () => {
+    dragStartY = null;
+  });
 }
+
+window.__handleBack = () => {
+  const overlay = document.getElementById('sheet-overlay');
+  if (overlay && !overlay.hidden) {
+    closeSheet();
+    return true;
+  }
+  if (panelOpen) {
+    setPanelOpen(false);
+    return true;
+  }
+  return false;
+};
 
 async function init() {
   loadMarkers();
