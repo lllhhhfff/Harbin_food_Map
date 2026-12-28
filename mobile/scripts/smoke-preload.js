@@ -18,6 +18,15 @@ try {
 } catch (e) {
   // ignore
 }
+try {
+  Object.defineProperty(window, '__GITEE_CONFIG__', {
+    get: () => ({ owner: 'testowner', repo: 'testrepo', branch: 'main', token: 'test-gitee-token' }),
+    set: () => {},
+    configurable: true,
+  });
+} catch (e) {
+  // ignore
+}
 
 let store = [];
 try {
@@ -35,14 +44,55 @@ const github = {
 };
 window.__smokeGithub = github;
 
+const gitee = {
+  files: new Map(),
+  calls: [],
+  failNext: false,
+  shaCounter: 0,
+};
+window.__smokeGitee = gitee;
+
 const realFetch = window.fetch.bind(window);
 window.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input && input.url ? input.url : String(input);
+  const jsonResp = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
+  if (url.startsWith('https://gitee.com/api/v5/')) {
+    const method = (init.method || 'GET').toUpperCase();
+    const match = url.match(/\/contents\/(.+?)(\?|$)/);
+    const path = match ? decodeURIComponent(match[1]) : '';
+    if (method === 'GET') {
+      const file = gitee.files.get(path);
+      if (!file) return jsonResp(404, { message: 'Not Found' });
+      return jsonResp(200, { sha: file.sha, content: file.content });
+    }
+    if (method === 'POST' || method === 'PUT') {
+      if (gitee.failNext) {
+        gitee.failNext = false;
+        return jsonResp(500, { message: '模拟 Gitee 故障' });
+      }
+      let body = {};
+      try {
+        body = JSON.parse(init.body || '{}');
+      } catch {
+        body = {};
+      }
+      const file = {
+        sha: 'gsha-' + (++gitee.shaCounter),
+        content: body.content || '',
+        message: body.message || '',
+        branch: body.branch || '',
+        hadSha: !!body.sha,
+      };
+      gitee.files.set(path, file);
+      gitee.calls.push({ method, path, hadSha: !!body.sha, message: file.message });
+      return jsonResp(method === 'POST' ? 201 : 200, { content: { sha: file.sha, path } });
+    }
+    return jsonResp(405, { message: 'Method Not Allowed' });
+  }
   if (!url.startsWith('https://api.github.com/')) {
     return realFetch(input, init);
   }
   const method = (init.method || 'GET').toUpperCase();
-  const jsonResp = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json' } });
   const match = url.match(/\/contents\/(.+?)(\?|$)/);
   const path = match ? decodeURIComponent(match[1]) : '';
   if (method === 'GET') {

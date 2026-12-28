@@ -515,6 +515,26 @@ function gitFailureDetail(error) {
   return [error?.stdout, error?.stderr, error?.message].filter(Boolean).join('\n').trim();
 }
 
+async function pushToRemote(repoRoot, remote, logs, label) {
+  try {
+    await runGit(repoRoot, ['push', remote, 'main']);
+    logs.push(`[git push ${label}] ok`);
+    return { ok: true };
+  } catch (firstErr) {
+    logs.push(`[git push ${label} 失败，尝试 pull --rebase 后重试] ` + gitFailureDetail(firstErr).slice(0, 300));
+    try {
+      await runGit(repoRoot, ['pull', '--rebase', remote, 'main']);
+      await runGit(repoRoot, ['push', remote, 'main']);
+      logs.push(`[git push ${label} 重试] ok`);
+      return { ok: true };
+    } catch (secondErr) {
+      const detail = gitFailureDetail(secondErr);
+      logs.push(`[git push ${label} 最终失败] ` + detail.slice(0, 800));
+      return { ok: false, detail };
+    }
+  }
+}
+
 async function commitAndPush(repoRoot, message) {
   const logs = [];
   await runGit(repoRoot, ['add', '-A', '--', 'shared', 'submissions']);
@@ -525,25 +545,32 @@ async function commitAndPush(repoRoot, message) {
   await runGit(repoRoot, ['commit', '-m', message, '--', 'shared', 'submissions']);
   logs.push(`[git commit] ${message}`);
 
-  try {
-    await runGit(repoRoot, ['push']);
-    logs.push('[git push] ok');
-    return { ok: true, changed: true, log: logs.join('\n') };
-  } catch (firstErr) {
-    logs.push('[git push 失败，尝试 git pull --rebase 后重试] ' + gitFailureDetail(firstErr).slice(0, 500));
-    try {
-      await runGit(repoRoot, ['pull', '--rebase']);
-      logs.push('[git pull --rebase] ok');
-      await runGit(repoRoot, ['push']);
-      logs.push('[git push 重试] ok');
-      return { ok: true, changed: true, log: logs.join('\n') };
-    } catch (secondErr) {
-      const detail = gitFailureDetail(secondErr);
-      logs.push(detail);
-      const brief = detail.split(/\r?\n/).find((line) => /error|fatal|rejected|timed?\s*out|conflict/i.test(line)) || detail.split(/\r?\n/)[0] || '未知错误';
-      return { ok: false, changed: true, error: `已提交到本地 Git，但推送 GitHub 失败：${brief}`, log: logs.join('\n') };
-    }
+  const remotes = (await runGit(repoRoot, ['remote']))
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const hasGitee = remotes.includes('gitee');
+  const hasGithub = remotes.includes('origin');
+  if (!hasGitee && !hasGithub) {
+    return { ok: false, changed: true, error: '未配置 git 远端（gitee / origin）', log: logs.join('\n') };
   }
+
+  const results = {};
+  if (hasGitee) results.gitee = await pushToRemote(repoRoot, 'gitee', logs, 'Gitee');
+  if (hasGithub) results.origin = await pushToRemote(repoRoot, 'origin', logs, 'GitHub');
+
+  const primaryKey = hasGitee ? 'gitee' : 'origin';
+  const primaryLabel = hasGitee ? 'Gitee' : 'GitHub';
+  if (!results[primaryKey].ok) {
+    const detail = results[primaryKey].detail || '';
+    const brief = detail.split(/\r?\n/).find((line) => /error|fatal|rejected|timed?\s*out|conflict/i.test(line)) || detail.split(/\r?\n/)[0] || '未知错误';
+    return { ok: false, changed: true, error: `已提交到本地 Git，但推送到 ${primaryLabel} 失败：${brief}`, log: logs.join('\n') };
+  }
+
+  const warnings = [];
+  if (hasGitee && !results.gitee.ok) warnings.push('Gitee 推送失败');
+  if (hasGithub && !results.origin.ok) warnings.push('GitHub 推送失败（不影响 Gitee 发布，可稍后在代理可用时 git push origin main）');
+  return { ok: true, changed: true, warning: warnings.join('；'), log: logs.join('\n') };
 }
 
 /* ---------- 应用改动 ---------- */
@@ -698,14 +725,20 @@ ipcMain.handle('admin:state', async () => {
 
 ipcMain.handle('admin:refreshRepo', async () => {
   const repoRoot = findRepoRoot();
-  if (!repoRoot) return { ok: false, error: '未找到 GitHub 项目目录，请先点击「选择项目目录…」' };
+  if (!repoRoot) return { ok: false, error: '未找到项目目录，请先点击「选择项目目录…」' };
   try {
-    const log = await runGit(repoRoot, ['pull', '--rebase']);
+    const remotes = (await runGit(repoRoot, ['remote']))
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const log = remotes.includes('gitee')
+      ? await runGit(repoRoot, ['pull', '--rebase', 'gitee', 'main'])
+      : await runGit(repoRoot, ['pull', '--rebase']);
     return { ok: true, log: log || '已是最新' };
   } catch (err) {
     const detail = gitFailureDetail(err);
     const brief = detail.split(/\r?\n/).find((line) => /error|fatal|rejected|conflict/i.test(line)) || detail.split(/\r?\n/)[0] || '拉取失败';
-    return { ok: false, error: `从 GitHub 刷新失败：${brief}`, log: detail };
+    return { ok: false, error: `刷新提交失败：${brief}`, log: detail };
   }
 });
 
@@ -741,6 +774,7 @@ ipcMain.handle('admin:resolveSubmission', async (event, payload) => {
     let applied = 0;
     let skipped = 0;
     let publishLog = '';
+    let publishWarning = '';
     let repoChanged = false;
     let remaining = 0;
 
@@ -781,6 +815,7 @@ ipcMain.handle('admin:resolveSubmission', async (event, payload) => {
         : `review: 忽略 ${author} 的提交项（${selectedIndices.size} 项）`;
       const gitResult = await commitAndPush(repoRoot, message);
       publishLog = gitResult.log;
+      publishWarning = gitResult.warning || '';
       if (!gitResult.ok) {
         return { ok: false, error: gitResult.error, log: publishLog, applied };
       }
@@ -795,6 +830,7 @@ ipcMain.handle('admin:resolveSubmission', async (event, payload) => {
       ignored: action === 'ignore' ? selectedIndices.size : 0,
       remaining,
       published: repoChanged,
+      warning: publishWarning,
       log: publishLog,
     };
   } catch (err) {

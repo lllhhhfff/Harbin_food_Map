@@ -6,15 +6,15 @@
 
 一个用来标记哈尔滨美食与好去处的开源小项目，使用者端与管理端分离：
 
-- **手机使用者端（Android）**：`mobile/` —— 高德在线地图（离线兜底），使用者/添加者双模式，添加/修改/删除建议统一进入「待提交」，可直接提交到 GitHub 仓库等待管理员同意
-- **电脑管理端（Windows）**：`desktop/` —— Electron 管理端，刷新 GitHub 上的提交建议，逐项勾选同意/忽略，同意后自动更新 `shared/markers.json` 并 commit + push
+- **手机使用者端（Android）**：`mobile/` —— 高德在线地图（离线兜底），使用者/添加者双模式，添加/修改/删除建议统一进入「待提交」，可直接提交到 Gitee 仓库（优先，国内直连；未配置时提交到 GitHub）等待管理员同意
+- **电脑管理端（Windows）**：`desktop/` —— Electron 管理端，刷新 Gitee 上的提交建议，逐项勾选同意/忽略，同意后自动更新 `shared/markers.json` 并 commit + push 到 Gitee 和 GitHub（GitHub 失败不影响 Gitee 发布）
 - **早先在线网页版（保留）**：根目录 `server.js` + `public/`
 
 ```
-手机用户（添加者模式）──待提交改动──▶ 提交到 GitHub（submissions/xxx.json）
+手机用户（添加者模式）──待提交改动──▶ 提交到 Gitee（submissions/xxx.json，GitHub 备用）
                                           │  （失败可导出文件微信发管理员 → 管理端导入收件箱）
                                           ▼
-管理员（电脑管理端）──刷新 GitHub 提交──▶ 逐项同意/忽略 ──▶ 自动更新 shared/markers.json + commit + push
+管理员（电脑管理端）──刷新 Gitee 提交──▶ 逐项同意/忽略 ──▶ 自动更新 shared/markers.json + commit + push（Gitee + GitHub）
                                           │
 手机用户点「同步最新内容」 ◀──────────────┘  已通过的待提交项自动清除
 ```
@@ -28,16 +28,16 @@
 - **双模式**：默认「使用者」模式只读；切换到「添加者」模式（需确认）后可添加标记、对已发布标记提交修改建议或删除建议
 - **区域字段与筛选**：`area`（道里/道外/南岗/香坊/松北/平房/呼兰/阿城/双城/其他），添加时自动推荐（在线高德逆地理，离线按坐标推断），面板按区域筛选
 - **待提交列表**：新增草稿、修改建议、删除建议统一管理，可编辑、撤回；面板显示「待提交 (N)」
-- **提交到 GitHub**：把改动以增量格式（`items: add/update/delete`）覆盖写入仓库 `submissions/<作者>-<设备ID>.json`（同一设备重复提交更新同一份，支持多次修改再提交）；显示“已提交，有新修改可重新提交”等状态
+- **提交建议**：优先通过 Gitee API（`mobile/gitee.config.json`）把改动以增量格式（`items: add/update/delete`）覆盖写入 `submissions/<作者>-<设备ID>.json`（同一设备重复提交更新同一份，支持多次修改再提交）；未配置 Gitee 时回退 GitHub API；显示“已提交，有新修改可重新提交”等状态
 - **失败兜底**：无网络或 Token 失效时提示原因，并可「导出文件（备用）」发给管理员
 - **同步最新内容**：拉取 `shared/markers.json`（优先 Gitee raw，其次 raw.githubusercontent.com，最后 cdn.jsdelivr.net），已通过的草稿/修改建议/删除建议自动更新并清出待提交列表；未通过的保留；处理远程删除、编号冲突等
 
 **电脑管理端**
-- 一屏完成审核：点击「刷新 GitHub 提交」拉取仓库 `submissions/*.json`，也列出收件箱里的文件（兼容旧版全量 `markers.json` 提交和微信导入的提交文件）
+- 一屏完成审核：点击「刷新 Gitee 提交」从 Gitee 拉取仓库 `submissions/*.json`（Gitee 国内直连不需代理），也列出收件箱里的文件（兼容旧版全量 `markers.json` 提交和微信导入的提交文件）
 - 每份提交显示提交人、时间与改动项（新增 / 修改字段差异 / 删除对象）
-- **逐项勾选**后：点「同意选中项」→ 应用到数据并写入 `shared/markers.json`、从提交中移除已处理项（全部处理完删除该文件），自动 `git commit + git push`（`origin` 已配置同时推送到 GitHub 与 Gitee）；点「忽略选中项」→ 仅从提交中移除，不发布
+- **逐项勾选**后：点「同意选中项」→ 应用到数据并写入 `shared/markers.json`、从提交中移除已处理项（全部处理完删除该文件），自动 `git commit` 并分别推送 **Gitee（主，必须成功）** 与 **GitHub（同时尝试，失败只提示不阻断）**；点「忽略选中项」→ 仅从提交中移除，不发布
 - 推送失败会自动 `git pull --rebase` 重试一次，并显示完整日志
-- 本机手动更新代码时：`git push origin main` 会同时推送到 GitHub 与 Gitee；无代理时可用 `git push gitee main` 直接推送 Gitee
+- 本机手动更新代码时：`git push gitee main`（直连）与 `git push origin main`（GitHub，需代理）分别推送
 
 ## 项目结构
 
@@ -102,11 +102,19 @@ npm install
 { "key": "你的Key", "securityJsCode": "你的安全密钥" }
 ```
 
-`mobile/github.config.json`（GitHub Fine-grained Token，仅本仓库 Contents 读写权限；嵌入 APK 用于提交建议，请定期轮换）：
+`mobile/gitee.config.json`（**推荐**，Gitee 私人令牌，勾选 `projects` 仓库读写权限；国内手机可直接提交建议）：
+
+```json
+{ "owner": "lu-haifeng23333", "repo": "food_map", "branch": "main", "token": "你的 Gitee 私人令牌" }
+```
+
+`mobile/github.config.json`（备用，GitHub Fine-grained Token，仅本仓库 Contents 读写权限）：
 
 ```json
 { "owner": "lllhhhfff", "repo": "Harbin_food_Map", "branch": "main", "token": "github_pat_xxx" }
 ```
+
+两者都配置时优先用 Gitee 提交；都未配置时只能使用「导出文件（备用）」发给管理员。
 
 ### 3. 构建手机端 APK
 
@@ -139,8 +147,8 @@ npm run package
 ## 使用流程
 
 1. 把 `dist/哈尔滨美食地图-安卓版.apk` 发给朋友安装（需允许安装未知来源应用）；默认「使用者模式」，需要标记时在左上角面板切换「添加者模式」。
-2. 朋友添加标记、对已发布标记提交修改/删除建议后，打开「待提交」→「提交到 GitHub」；若网络不通可「导出文件（备用）」发微信。
-3. 你在电脑打开 `哈尔滨美食地图-管理员.exe`，点 **「刷新 GitHub 提交」**（需要管理端本机代理/网络能访问 GitHub；也可把微信收到的文件用「导入提交文件…」）。
+2. 朋友添加标记、对已发布标记提交修改/删除建议后，打开「待提交」→「提交到 Gitee」；若网络不通可「导出文件（备用）」发微信。
+3. 你在电脑打开 `哈尔滨美食地图-管理员.exe`，点 **「刷新 Gitee 提交」**（国内直连即可；也可把微信收到的文件用「导入提交文件…」）。
 4. 在待审建议中逐项勾选，点「同意选中项」→ 自动更新 `shared/markers.json`、清理提交文件并 commit + push；不需要的项可忽略。
 5. 手机端点击「同步最新内容」即可获得管理员同意后的最新地图标记，已通过的待提交项自动消失。
 

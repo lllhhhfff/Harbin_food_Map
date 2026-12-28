@@ -36,6 +36,7 @@ const REMOTE_URLS = [
 const AMAP_CENTER = [126.592, 45.762];
 const bridge = window.HarbinBridge || null;
 const githubConfig = window.__GITHUB_CONFIG__ || null;
+const giteeConfig = window.__GITEE_CONFIG__ || null;
 
 let markers = [];
 let pendingChanges = {};
@@ -1008,7 +1009,7 @@ function openPendingSheet() {
   }
 
   const actions = el('div', 'sheet-actions');
-  const githubBtn = el('button', 'btn btn-primary', submitting ? '正在提交…' : '提交到 GitHub');
+  const githubBtn = el('button', 'btn btn-primary', submitting ? '正在提交…' : submitButtonLabel());
   githubBtn.type = 'button';
   githubBtn.id = 'submit-github-btn';
   githubBtn.disabled = total === 0 || submitting;
@@ -1313,7 +1314,20 @@ function requestModeChange(nextMode) {
   }
 }
 
-/* ---------- 提交到 GitHub / 导出兜底 ---------- */
+/* ---------- 提交到 Gitee / GitHub / 导出兜底 ---------- */
+
+function submitProvider() {
+  if (giteeConfig && typeof giteeConfig.token === 'string' && giteeConfig.token) return 'gitee';
+  if (githubConfig && typeof githubConfig.token === 'string' && githubConfig.token) return 'github';
+  return null;
+}
+
+function submitButtonLabel() {
+  const provider = submitProvider();
+  if (provider === 'gitee') return '提交到 Gitee';
+  if (provider === 'github') return '提交到 GitHub';
+  return '提交建议';
+}
 
 function ghHeaders(config, withBody) {
   const headers = {
@@ -1325,7 +1339,7 @@ function ghHeaders(config, withBody) {
   return headers;
 }
 
-async function githubError(response, prefix) {
+async function remoteError(response, prefix, provider) {
   let detail = '';
   try {
     const data = await response.json();
@@ -1334,7 +1348,7 @@ async function githubError(response, prefix) {
     detail = '';
   }
   if (response.status === 401 || response.status === 403) {
-    return new Error(`${prefix}：GitHub 令牌无效或无权限`);
+    return new Error(`${prefix}：${provider} 令牌无效或无权限`);
   }
   if (response.status === 404) return new Error(`${prefix}：仓库/分支路径不存在`);
   return new Error(detail ? `${prefix}：${detail}` : `${prefix}：HTTP ${response.status}`);
@@ -1351,7 +1365,87 @@ function setSubmitBusy(busy) {
     if (btn) btn.disabled = busy || pendingCount() === 0;
   }
   const githubBtn = document.getElementById('submit-github-btn');
-  if (githubBtn) githubBtn.textContent = busy ? '正在提交…' : '提交到 GitHub';
+  if (githubBtn) githubBtn.textContent = busy ? '正在提交…' : submitButtonLabel();
+}
+
+async function submitViaGitee(built, fileName, content) {
+  const config = giteeConfig;
+  const path = `submissions/${fileName}`;
+  const base = `https://gitee.com/api/v5/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${encodeURIComponent(path)}`;
+  const token = encodeURIComponent(config.token);
+  const getSha = async () => {
+    const res = await fetch(`${base}?access_token=${token}&ref=${encodeURIComponent(config.branch)}`, {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const info = await res.json().catch(() => null);
+      return info && info.sha ? info.sha : null;
+    }
+    if (res.status === 404) return null;
+    throw await remoteError(res, '读取已有提交失败', 'Gitee');
+  };
+  const send = async (currentSha) => {
+    const method = currentSha ? 'PUT' : 'POST';
+    const body = {
+      access_token: config.token,
+      content,
+      message: `submit: ${built.author} 的标记提交（${built.items.length} 项）`,
+      branch: config.branch,
+    };
+    if (currentSha) body.sha = currentSha;
+    return fetch(base, {
+      method,
+      headers: { 'Content-Type': 'application/json;charset=UTF-8', Accept: 'application/json' },
+      body: JSON.stringify(body),
+    });
+  };
+  let sha = await getSha();
+  let putRes = await send(sha);
+  if (putRes.status === 409 || putRes.status === 422) {
+    sha = await getSha();
+    putRes = await send(sha);
+  }
+  if (!putRes.ok) throw await remoteError(putRes, '提交到 Gitee 失败', 'Gitee');
+  return { provider: 'gitee', label: 'Gitee', filePath: `submissions/${fileName}` };
+}
+
+async function submitViaGitHub(built, fileName, content) {
+  const config = githubConfig;
+  const apiUrl = `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/submissions/${encodeURIComponent(fileName)}`;
+  let sha = null;
+  const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(config.branch)}`, {
+    headers: ghHeaders(config, false),
+    cache: 'no-store',
+  });
+  if (getRes.ok) {
+    const info = await getRes.json().catch(() => null);
+    sha = info && info.sha ? info.sha : null;
+  } else if (getRes.status !== 404) {
+    throw await remoteError(getRes, '读取已有提交失败', 'GitHub');
+  }
+
+  const putOnce = async (currentSha) => {
+    const body = {
+      message: `submit: ${built.author} 的标记提交（${built.items.length} 项）`,
+      content,
+      branch: config.branch,
+    };
+    if (currentSha) body.sha = currentSha;
+    return fetch(apiUrl, { method: 'PUT', headers: ghHeaders(config, true), body: JSON.stringify(body) });
+  };
+
+  let putRes = await putOnce(sha);
+  if (putRes.status === 409 || putRes.status === 422) {
+    const retryGet = await fetch(`${apiUrl}?ref=${encodeURIComponent(config.branch)}`, {
+      headers: ghHeaders(config, false),
+      cache: 'no-store',
+    });
+    sha = retryGet.ok ? (await retryGet.json().catch(() => ({}))).sha || null : null;
+    putRes = await putOnce(sha);
+  }
+  if (!putRes.ok) throw await remoteError(putRes, '提交到 GitHub 失败', 'GitHub');
+  return { provider: 'github', label: 'GitHub', filePath: `submissions/${fileName}` };
 }
 
 async function submitToGitHub() {
@@ -1365,65 +1459,37 @@ async function submitToGitHub() {
     showStatus('没有待提交的改动', true);
     return;
   }
-  const config = githubConfig;
-  if (!config || typeof config.token !== 'string' || !config.token) {
-    showStatus('未配置 GitHub 上传令牌，请改用「导出文件（备用）」发给管理员', true);
+  const provider = submitProvider();
+  if (!provider) {
+    showStatus('未配置 Gitee / GitHub 上传令牌，请改用「导出文件（备用）」发给管理员', true);
     return;
   }
 
   const fileName = `${safeFileAuthor(built.author)}-${built.deviceId}.json`;
-  const apiUrl = `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/submissions/${encodeURIComponent(fileName)}`;
   const json = JSON.stringify(built.payload, null, 2) + '\n';
   const content = bytesToBase64(json);
+  const label = provider === 'gitee' ? 'Gitee' : 'GitHub';
 
   setSubmitBusy(true);
-  showStatus(`正在提交 ${built.items.length} 项改动到 GitHub…`);
+  showStatus(`正在提交 ${built.items.length} 项改动到 ${label}…`);
   try {
-    let sha = null;
-    const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(config.branch)}`, {
-      headers: ghHeaders(config, false),
-      cache: 'no-store',
-    });
-    if (getRes.ok) {
-      const info = await getRes.json().catch(() => null);
-      sha = info && info.sha ? info.sha : null;
-    } else if (getRes.status !== 404) {
-      throw await githubError(getRes, '读取已有提交失败');
-    }
-
-    const putOnce = async (currentSha) => {
-      const body = {
-        message: `submit: ${built.author} 的标记提交（${built.items.length} 项）`,
-        content,
-        branch: config.branch,
-      };
-      if (currentSha) body.sha = currentSha;
-      return fetch(apiUrl, { method: 'PUT', headers: ghHeaders(config, true), body: JSON.stringify(body) });
-    };
-
-    let putRes = await putOnce(sha);
-    if (putRes.status === 409 || putRes.status === 422) {
-      const retryGet = await fetch(`${apiUrl}?ref=${encodeURIComponent(config.branch)}`, {
-        headers: ghHeaders(config, false),
-        cache: 'no-store',
-      });
-      sha = retryGet.ok ? (await retryGet.json().catch(() => ({}))).sha || null : null;
-      putRes = await putOnce(sha);
-    }
-    if (!putRes.ok) throw await githubError(putRes, '提交到 GitHub 失败');
+    const result = provider === 'gitee'
+      ? await submitViaGitee(built, fileName, content)
+      : await submitViaGitHub(built, fileName, content);
 
     saveLastSubmission({
       submissionId: built.payload.submissionId,
       submittedAt: built.payload.createdAt,
-      fileName: `submissions/${fileName}`,
+      fileName: result.filePath,
+      provider: result.provider,
       itemCount: built.items.length,
       signature: hashString(JSON.stringify(built.items)),
     });
     closeSheet();
-    showStatus(`已提交到 GitHub（${built.items.length} 项改动），等待管理员同意；同步最新内容后会自动更新`);
+    showStatus(`已提交到 ${result.label}（${built.items.length} 项改动），等待管理员同意；同步最新内容后会自动更新`);
     renderMarkers();
   } catch (err) {
-    const msg = err && err.message ? err.message : '提交到 GitHub 失败';
+    const msg = err && err.message ? err.message : `提交到 ${label} 失败`;
     showStatus(`${msg}。可改用「导出文件（备用）」发给管理员`, true);
   } finally {
     setSubmitBusy(false);

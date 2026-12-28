@@ -119,14 +119,15 @@ async function resolveSubmission(sub, action, keys, buttons) {
       showResult(res.error || '处理失败', res.log || '', true);
     } else {
       const remainText = res.remaining > 0 ? `该提交还剩 ${res.remaining} 项待处理` : '该提交已全部处理';
+      const warnText = res.warning ? `（提示：${res.warning}）` : '';
       if (action === 'approve') {
         const skippedText = res.skipped ? `，跳过 ${res.skipped} 项重复/无效` : '';
-        const publishedText = res.published ? '，已提交并推送到 GitHub' : '（数据无变化）';
-        const text = `已同意 ${res.applied} 项${skippedText}，${remainText}${publishedText}。`;
+        const publishedText = res.published ? '，已提交并推送到 Gitee/GitHub' : '（数据无变化）';
+        const text = `已同意 ${res.applied} 项${skippedText}，${remainText}${publishedText}。${warnText}`;
         showMessage(text, 'success');
         showResult(text, res.log || '');
       } else {
-        const text = `已忽略 ${res.ignored} 项，${remainText}${res.published ? '，已提交并推送到 GitHub' : '。'}`;
+        const text = `已忽略 ${res.ignored} 项，${remainText}${res.published ? '，已提交并推送到 Gitee/GitHub' : '。'}${warnText}`;
         showMessage(text, 'success');
         showResult(text, res.log || '');
       }
@@ -252,14 +253,14 @@ document.getElementById('btn-refresh-github').addEventListener('click', async ()
       showResult(res.error || '刷新失败', res.log || '', true);
     } else {
       const summary = res.log && res.log !== '已是最新' ? res.log : '已是最新';
-      showMessage('已从 GitHub 刷新提交列表。', 'success');
-      showResult('已从 GitHub 刷新提交列表', summary, false);
+      showMessage('已从 Gitee 刷新提交列表。', 'success');
+      showResult('已从 Gitee 刷新提交列表', summary, false);
     }
   } catch (err) {
     showMessage(`刷新失败：${err.message}`, 'error');
   }
   btn.disabled = false;
-  btn.textContent = '刷新 GitHub 提交';
+  btn.textContent = '刷新 Gitee 提交';
   await refresh();
 });
 

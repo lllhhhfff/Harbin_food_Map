@@ -11,6 +11,7 @@ const DATA_FILE = path.join(DATA_DIR, 'markers.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'admin-config.json');
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'harbin-admin-smoke-'));
 const REMOTE_DIR = path.join(TMP_ROOT, 'remote.git');
+const GITEE_DIR = path.join(TMP_ROOT, 'gitee.git');
 const WORK_DIR = path.join(TMP_ROOT, 'repo');
 
 const CONSOLE_LOGS = [];
@@ -30,6 +31,19 @@ function readWorkShared() {
 
 function readRemoteShared() {
   return JSON.parse(git(REMOTE_DIR, ['show', 'main:shared/markers.json']));
+}
+
+function readGiteeShared() {
+  return JSON.parse(git(GITEE_DIR, ['show', 'main:shared/markers.json']));
+}
+
+function giteeHasFile(file) {
+  try {
+    git(GITEE_DIR, ['cat-file', '-e', `main:${file}`]);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function remoteHasFile(file) {
@@ -65,11 +79,14 @@ function setupFixtures() {
 
   fs.mkdirSync(REMOTE_DIR, { recursive: true });
   git(REMOTE_DIR, ['init', '--bare', '--initial-branch=main']);
+  fs.mkdirSync(GITEE_DIR, { recursive: true });
+  git(GITEE_DIR, ['init', '--bare', '--initial-branch=main']);
   fs.mkdirSync(WORK_DIR, { recursive: true });
   git(WORK_DIR, ['init', '--initial-branch=main']);
   git(WORK_DIR, ['config', 'user.name', 'smoke-admin']);
   git(WORK_DIR, ['config', 'user.email', 'smoke@example.com']);
   git(WORK_DIR, ['remote', 'add', 'origin', REMOTE_DIR]);
+  git(WORK_DIR, ['remote', 'add', 'gitee', GITEE_DIR]);
 
   const m = (id, name, category, note, author, area, lng, lat) => ({
     id, name, note, category, author, area, lng, lat, createdAt: '2026-12-01T00:00:00.000Z',
@@ -121,6 +138,7 @@ function setupFixtures() {
   git(WORK_DIR, ['add', 'shared/markers.json', 'submissions']);
   git(WORK_DIR, ['commit', '-m', 'init shared and submissions']);
   git(WORK_DIR, ['push', '-u', 'origin', 'main']);
+  git(WORK_DIR, ['push', 'gitee', 'main']);
 
   fs.writeFileSync(DATA_FILE, JSON.stringify(shared, null, 2) + '\n', 'utf8');
   fs.writeFileSync(CONFIG_FILE, JSON.stringify({ repoPath: WORK_DIR }, null, 2) + '\n', 'utf8');
@@ -208,7 +226,7 @@ async function run(win, report) {
     for (let i = 0; i < 100; i++) {
       await new Promise((r) => setTimeout(r, 120));
       const msg = document.getElementById('message')?.textContent || '';
-      if (!btn.disabled && msg.includes('已从 GitHub 刷新提交列表')) break;
+      if (!btn.disabled && msg.includes('已从 Gitee 刷新提交列表')) break;
     }
     await new Promise((r) => setTimeout(r, 700));
     return { message: document.getElementById('message')?.textContent || '', log: document.getElementById('result-log')?.textContent || '' };
@@ -220,6 +238,7 @@ async function run(win, report) {
     local: readLocal(),
     shared: readWorkShared(),
     remoteShared: readRemoteShared(),
+    remoteSharedGitee: readGiteeShared(),
     remoteSubmission: JSON.parse(git(REMOTE_DIR, ['show', 'main:submissions/张三-dev-1.json'])),
     log: git(WORK_DIR, ['log', '--oneline', '-2']),
   };
@@ -231,7 +250,9 @@ async function run(win, report) {
     local: readLocal(),
     shared: readWorkShared(),
     remoteShared: readRemoteShared(),
+    remoteSharedGitee: readGiteeShared(),
     submissionGoneRemote: !remoteHasFile('submissions/张三-dev-1.json'),
+    submissionGoneRemoteGitee: !giteeHasFile('submissions/张三-dev-1.json'),
     submissionGoneLocal: !fs.existsSync(path.join(WORK_DIR, 'submissions', '张三-dev-1.json')),
     log: git(WORK_DIR, ['log', '--oneline', '-3']),
   };
@@ -243,6 +264,7 @@ async function run(win, report) {
     local: readLocal(),
     shared: readWorkShared(),
     remoteShared: readRemoteShared(),
+    remoteSharedGitee: readGiteeShared(),
     legacyGone: !fs.existsSync(path.join(INBOX_DIR, 'legacy-王小.json')),
     log: git(WORK_DIR, ['log', '--oneline', '-2']),
   };
@@ -254,7 +276,9 @@ async function run(win, report) {
     local: readLocal(),
     shared: readWorkShared(),
     remoteShared: readRemoteShared(),
+    remoteSharedGitee: readGiteeShared(),
     submissionGoneRemote: !remoteHasFile('submissions/李四-dev-2.json'),
+    submissionGoneRemoteGitee: !giteeHasFile('submissions/李四-dev-2.json'),
     log: git(WORK_DIR, ['log', '--oneline', '-2']),
   };
   report.cards4 = await js(`[...document.querySelectorAll('#submission-list .card .card-title')].map((t) => t.textContent)`);
@@ -301,11 +325,13 @@ async function main() {
     report.cardZhang1.note.includes('提交人：张三') &&
     report.cardLi && report.cardLi.badges.includes('待忽略标记') &&
     report.cardLegacy && report.cardLegacy.note.includes('旧格式提交') &&
-    report.refreshGithub && report.refreshGithub.message.includes('已从 GitHub 刷新提交列表') &&
+    report.refreshGithub && report.refreshGithub.message.includes('已从 Gitee 刷新提交列表') &&
     report.approvePartial.ok === true &&
     report.approvePartial.message.includes('已同意 2 项') &&
     report.approvePartial.message.includes('还剩 1 项待处理') &&
-    report.approvePartial.log.includes('[git push] ok') &&
+    report.approvePartial.log.includes('[git push Gitee] ok') &&
+    report.approvePartial.log.includes('[git push GitHub] ok') &&
+    JSON.stringify(report.afterPartial.remoteSharedGitee) === JSON.stringify(report.afterPartial.shared) &&
     report.afterPartial.shared.length === 3 &&
     byId(report.afterPartial.shared, 1)?.name === '老张烧烤' &&
     byId(report.afterPartial.shared, 1)?.note === '原备注' &&
@@ -320,14 +346,17 @@ async function main() {
     report.cardZhang2 && JSON.stringify(report.cardZhang2.keys.map((k) => k.key)) === JSON.stringify(['update:1:0']) &&
     report.approveRest.ok === true && report.approveRest.message.includes('已同意 1 项') &&
     report.approveRest.message.includes('已全部处理') &&
-    report.approveRest.log.includes('[git push] ok') &&
+    report.approveRest.log.includes('[git push Gitee] ok') &&
+    report.approveRest.log.includes('[git push GitHub] ok') &&
     report.afterRest.shared.length === 3 &&
     byId(report.afterRest.shared, 1)?.name === '老张烧烤(改)' &&
     byId(report.afterRest.shared, 1)?.note === '新备注' &&
     byId(report.afterRest.shared, 1)?.lng === 126.6801 &&
     JSON.stringify(report.afterRest.local) === JSON.stringify(report.afterRest.shared) &&
     report.afterRest.submissionGoneRemote === true && report.afterRest.submissionGoneLocal === true &&
+    report.afterRest.submissionGoneRemoteGitee === true &&
     JSON.stringify(report.afterRest.remoteShared) === JSON.stringify(report.afterRest.shared) &&
+    JSON.stringify(report.afterRest.remoteSharedGitee) === JSON.stringify(report.afterRest.shared) &&
     report.cards2.includes('legacy-王小.json') && report.cards2.includes('李四-dev-2.json') && !report.cards2.includes('张三-dev-1.json') &&
     report.approveLegacy.ok === true && report.approveLegacy.message.includes('已同意 2 项') &&
     report.afterLegacy.legacyGone === true &&
@@ -338,13 +367,17 @@ async function main() {
     typeof legacyNew.area === 'string' && legacyNew.area.length > 0 && !('x' in legacyNew) &&
     JSON.stringify(report.afterLegacy.local) === JSON.stringify(report.afterLegacy.shared) &&
     JSON.stringify(report.afterLegacy.remoteShared) === JSON.stringify(report.afterLegacy.shared) &&
+    JSON.stringify(report.afterLegacy.remoteSharedGitee) === JSON.stringify(report.afterLegacy.shared) &&
     report.afterLegacy.log.includes('review: 同意 legacy-王小') &&
     report.cards3.includes('李四-dev-2.json') === true && report.cards3.includes('legacy-王小.json') === false &&
     report.ignoreLi.ok === true && report.ignoreLi.message.includes('已忽略 1 项') &&
-    report.ignoreLi.log.includes('[git push] ok') &&
+    report.ignoreLi.log.includes('[git push Gitee] ok') &&
+    report.ignoreLi.log.includes('[git push GitHub] ok') &&
     report.afterIgnore.submissionGoneRemote === true &&
+    report.afterIgnore.submissionGoneRemoteGitee === true &&
     report.afterIgnore.shared.length === 4 &&
     JSON.stringify(report.afterIgnore.remoteShared) === JSON.stringify(report.afterLegacy.shared) &&
+    JSON.stringify(report.afterIgnore.remoteSharedGitee) === JSON.stringify(report.afterLegacy.shared) &&
     report.afterIgnore.log.includes('review: 忽略 李四') &&
     report.cards4.length === 0 && report.emptyText && report.emptyText.includes('暂无待审建议') &&
     CONSOLE_LOGS.filter((l) => l.level === 'error').length === 0;

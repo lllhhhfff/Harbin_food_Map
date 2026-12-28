@@ -41,6 +41,25 @@ function loadGithubConfig() {
   return null;
 }
 
+function loadGiteeConfig() {
+  const configFile = path.join(MOBILE_DIR, 'gitee.config.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    if (
+      parsed &&
+      typeof parsed.owner === 'string' && parsed.owner &&
+      typeof parsed.repo === 'string' && parsed.repo &&
+      typeof parsed.branch === 'string' && parsed.branch &&
+      typeof parsed.token === 'string' && parsed.token
+    ) {
+      return { owner: parsed.owner, repo: parsed.repo, branch: parsed.branch, token: parsed.token };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function prepare() {
   const mapSource = path.join(ROOT_DIR, 'desktop', 'assets', 'harbin-map.jpg');
   const metaSource = path.join(ROOT_DIR, 'desktop', 'assets', 'map-meta.json');
@@ -79,12 +98,19 @@ export function prepare() {
     : 'window.__GITHUB_CONFIG__ = null;\n';
   fs.writeFileSync(path.join(ASSETS_DIR, 'github-config.js'), githubConfigJs, 'utf8');
 
+  const giteeConfig = loadGiteeConfig();
+  const giteeConfigJs = giteeConfig
+    ? `window.__GITEE_CONFIG__ = ${JSON.stringify(giteeConfig)};\n`
+    : 'window.__GITEE_CONFIG__ = null;\n';
+  fs.writeFileSync(path.join(ASSETS_DIR, 'gitee-config.js'), giteeConfigJs, 'utf8');
+
   fs.rmSync(ANDROID_WWW_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(ANDROID_WWW_DIR), { recursive: true });
   fs.cpSync(WWW_DIR, ANDROID_WWW_DIR, { recursive: true });
 
+  const submitDesc = giteeConfig ? 'Gitee（优先）' : githubConfig ? 'GitHub' : '未配置（仅可导出文件）';
   console.log(
-    `手机端资源已准备：地图图片、初始标记 ${seed.length} 个、高德配置${amapConfig ? '已注入' : '未配置（将使用离线底图）'}、GitHub 提交配置${githubConfig ? '已注入' : '未配置（仅可导出文件）'}，已同步到 Android assets`
+    `手机端资源已准备：地图图片、初始标记 ${seed.length} 个、高德配置${amapConfig ? '已注入' : '未配置（将使用离线底图）'}、建议提交目标：${submitDesc}，已同步到 Android assets`
   );
 }
 

@@ -78,12 +78,12 @@ window.__t = {
   },
   githubSnapshot() {
     const files = [];
-    for (const [p, f] of window.__smokeGithub.files.entries()) {
+    for (const [p, f] of window.__smokeGitee.files.entries()) {
       let payload = null;
       try { payload = JSON.parse(this.decodeB64(f.content)); } catch (e) { payload = null; }
       files.push({ path: p, sha: f.sha, hadSha: f.hadSha, message: f.message, payload });
     }
-    return { files, calls: window.__smokeGithub.calls.slice(), failNext: window.__smokeGithub.failNext };
+    return { files, calls: window.__smokeGitee.calls.slice(), failNext: window.__smokeGitee.failNext };
   },
   async fillAndSubmit(values) {
     const form = document.querySelector('#sheet form');
@@ -332,19 +332,19 @@ async function run(win) {
     return { info, preName, newName, area, pendingKey1: pending['1'] || null, localId1Name: stored[0].name, infoAfter, hint: window.__t.hint(), pendingBadge: window.__t.pendingBadge(), sheetVisibleAfter: window.__t.sheetVisible() };
   })()`);
 
-  // 待提交列表 + 提交到 GitHub（首次）
+  // 待提交列表 + 提交到 Gitee（首次）
   report.pendingSheet = await js(`(async () => {
-    window.__smokeGithub.files.clear();
-    window.__smokeGithub.calls.length = 0;
-    window.__smokeGithub.failNext = false;
+    window.__smokeGitee.files.clear();
+    window.__smokeGitee.calls.length = 0;
+    window.__smokeGitee.failNext = false;
     localStorage.removeItem('harbin-food-map-last-submission');
     document.getElementById('pending-btn').click();
     await new Promise((r) => setTimeout(r, 250));
     const title = window.__t.sheetTitle();
     const text = window.__t.sheetText();
-    const hasGithubBtn = !!window.__t.sheetBtn('提交到 GitHub');
+    const hasGithubBtn = !!window.__t.sheetBtn('提交到 Gitee');
     const hasExportBtn = !!window.__t.sheetBtn('导出文件（备用）');
-    window.__t.sheetBtn('提交到 GitHub').click();
+    window.__t.sheetBtn('提交到 Gitee').click();
     await window.__t.waitSubmitDone();
     await new Promise((r) => setTimeout(r, 250));
     return {
@@ -367,7 +367,7 @@ async function run(win) {
     await window.__t.fillAndSubmit({ name: newName + '2' });
     document.getElementById('pending-btn').click();
     await new Promise((r) => setTimeout(r, 250));
-    window.__t.sheetBtn('提交到 GitHub').click();
+    window.__t.sheetBtn('提交到 Gitee').click();
     await window.__t.waitSubmitDone();
     await new Promise((r) => setTimeout(r, 250));
     return { name2: newName + '2', sheetVisibleAfter: window.__t.sheetVisible(), hint: window.__t.hint(), github: window.__t.githubSnapshot(), pendingMap: window.__t.pendingMap() };
@@ -384,7 +384,7 @@ async function run(win) {
     document.getElementById('pending-btn').click();
     await new Promise((r) => setTimeout(r, 250));
     const statusText = document.querySelector('#sheet .pending-status')?.textContent || '';
-    window.__t.sheetBtn('提交到 GitHub').click();
+    window.__t.sheetBtn('提交到 Gitee').click();
     await window.__t.waitSubmitDone();
     await new Promise((r) => setTimeout(r, 250));
     return { name3, statusText, hint: window.__t.hint(), github: window.__t.githubSnapshot() };
@@ -392,10 +392,10 @@ async function run(win) {
 
   // 提交失败 + 导出文件兜底
   report.failureFallback = await js(`(async () => {
-    window.__smokeGithub.failNext = true;
+    window.__smokeGitee.failNext = true;
     document.getElementById('pending-btn').click();
     await new Promise((r) => setTimeout(r, 250));
-    window.__t.sheetBtn('提交到 GitHub').click();
+    window.__t.sheetBtn('提交到 Gitee').click();
     await window.__t.waitSubmitDone();
     await new Promise((r) => setTimeout(r, 250));
     const failHint = window.__t.hint();
@@ -594,7 +594,7 @@ async function run(win) {
     sug.pendingBadge === '待提交 (1)' && sug.sheetVisibleAfter === false &&
     ps.title === '待提交改动' && ps.itemHasUpdate === true &&
     ps.hasGithubBtn === true && ps.hasExportBtn === true && ps.sheetVisibleAfter === false &&
-    ps.hint && ps.hint.text.includes('已提交到 GitHub') &&
+    ps.hint && ps.hint.text.includes('已提交到 Gitee') &&
     ps.github.calls.length === 1 && ps.github.calls[0].hadSha === false &&
     ps.github.files.length === 1 &&
     /^submissions\/手机用户2-dev-[0-9a-f]+\.json$/.test(submitFile1.path) &&
@@ -605,14 +605,15 @@ async function run(win) {
     Array.isArray(submitPayload1.markers) &&
     submitPayload1.markers[0].name === sug.newName &&
     !Object.prototype.hasOwnProperty.call(submitPayload1.markers[0], 'localOnly') &&
-    ps.lastSubmission && ps.lastSubmission.itemCount === 1 && ps.pendingBadge === '待提交 (1)' &&
-    rs.sheetVisibleAfter === false && rs.hint && rs.hint.text.includes('已提交到 GitHub') &&
+    ps.lastSubmission && ps.lastSubmission.itemCount === 1 && ps.lastSubmission.provider === 'gitee' &&
+    ps.pendingBadge === '待提交 (1)' &&
+    rs.sheetVisibleAfter === false && rs.hint && rs.hint.text.includes('已提交到 Gitee') &&
     rs.github.calls.length === 2 && rs.github.calls[1].hadSha === true &&
     rs.github.files.length === 1 && submitFile2.path === submitFile1.path &&
     submitPayload2Name(submitFile2) === rs.name2 &&
     rs.pendingMap['1'].name === rs.name2 &&
     ms.statusText.includes('有新修改') &&
-    ms.hint && ms.hint.text.includes('已提交到 GitHub') &&
+    ms.hint && ms.hint.text.includes('已提交到 Gitee') &&
     ms.github.calls.length === 3 && ms.github.calls[2].hadSha === true &&
     ms.github.files.length === 1 && submitPayload2Name(ms.github.files[0]) === ms.name3 &&
     ff.failHint && ff.failHint.error === true &&

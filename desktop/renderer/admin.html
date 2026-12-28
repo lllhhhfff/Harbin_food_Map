@@ -11,10 +11,10 @@
   <header class="topbar">
     <div>
       <h1>哈尔滨美食地图 · 管理端</h1>
-      <p class="subtitle">刷新审核 GitHub 上的提交建议，逐项同意后自动发布并推送新版数据</p>
+      <p class="subtitle">刷新审核 Gitee 上的提交建议，逐项同意后自动发布并同步到 Gitee / GitHub</p>
     </div>
     <div class="topbar-actions">
-      <button type="button" id="btn-refresh-github" class="btn btn-primary">刷新 GitHub 提交</button>
+      <button type="button" id="btn-refresh-github" class="btn btn-primary">刷新 Gitee 提交</button>
       <button type="button" id="btn-refresh" class="btn btn-light">刷新</button>
       <button type="button" id="btn-import" class="btn btn-light">导入提交文件…</button>
       <button type="button" id="btn-open-inbox" class="btn btn-light">打开收件箱</button>
@@ -36,7 +36,7 @@
       <div class="section-head">
         <div>
           <h2>待审建议</h2>
-          <p class="section-desc">手机用户提交的建议会直接写入仓库 <code>submissions/</code> 目录，点右上角「刷新 GitHub 提交」拉取；也可以把用户发来的提交文件放入收件箱或点「导入提交文件…」。逐项勾选后点「同意选中项」会应用到数据、更新 <code>shared/markers.json</code> 并自动 commit + push；同意后手机端「同步最新内容」即可获得更新。</p>
+          <p class="section-desc">手机用户提交的建议会直接写入 Gitee 仓库 <code>submissions/</code> 目录，点右上角「刷新 Gitee 提交」拉取；也可以把用户发来的提交文件放入收件箱或点「导入提交文件…」。逐项勾选后点「同意选中项」会应用到数据、更新 <code>shared/markers.json</code> 并自动 commit + push 到 Gitee（同时尝试推送 GitHub）；同意后手机端「同步最新内容」即可获得更新。</p>
         </div>
       </div>
       <p id="submissions-path" class="path-hint"></p>
