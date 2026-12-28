@@ -21,6 +21,8 @@ map.setMaxBounds(bounds);
 map.attributionControl.setPrefix(false);
 map.attributionControl.addAttribution('地图数据 © 高德地图');
 
+const INITIAL_ZOOM_BONUS = 0.5;
+
 let viewInitialized = false;
 
 function syncViewToContainer() {
@@ -32,9 +34,12 @@ function syncViewToContainer() {
   if (!Number.isFinite(fitZoom)) return;
   map.setMinZoom(fitZoom);
 
-  if (!viewInitialized || map.getZoom() < fitZoom) {
-    map.setView(bounds.getCenter(), fitZoom, { animate: false });
+  if (!viewInitialized) {
+    const initialZoom = Math.min(map.getMaxZoom(), fitZoom + INITIAL_ZOOM_BONUS);
+    map.setView(bounds.getCenter(), initialZoom, { animate: false });
     viewInitialized = true;
+  } else if (map.getZoom() < fitZoom) {
+    map.setView(bounds.getCenter(), fitZoom, { animate: false });
   }
 }
 
@@ -75,6 +80,13 @@ function createInfoContent(marker, layer) {
   badge.className = `badge badge-${marker.category}`;
   badge.textContent = CATEGORY_LABEL[marker.category] ?? marker.category;
   wrap.appendChild(badge);
+
+  if (marker.author) {
+    const author = document.createElement('p');
+    author.className = 'marker-author';
+    author.textContent = `添加人：${marker.author}`;
+    wrap.appendChild(author);
+  }
 
   if (marker.note) {
     const note = document.createElement('p');
@@ -144,12 +156,31 @@ async function deleteMarker(id) {
   return res.data;
 }
 
+const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
+
+function loadAuthor() {
+  try {
+    return localStorage.getItem(AUTHOR_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveAuthor(author) {
+  try {
+    if (author) localStorage.setItem(AUTHOR_STORAGE_KEY, author);
+  } catch {
+    return;
+  }
+}
+
 function buildForm({ initial = {}, submitText = '保存标记', onSubmit, onCancel }) {
   const template = document.getElementById('form-template');
   const form = template.content.firstElementChild.cloneNode(true);
   const errorEl = form.querySelector('.form-error');
   const saveBtn = form.querySelector('.btn-save');
   const nameInput = form.querySelector('input[name="name"]');
+  const authorInput = form.querySelector('input[name="author"]');
   const noteInput = form.querySelector('textarea[name="note"]');
 
   if (initial.name) nameInput.value = initial.name;
@@ -157,6 +188,7 @@ function buildForm({ initial = {}, submitText = '保存标记', onSubmit, onCanc
     const radio = form.querySelector(`input[name="category"][value="${initial.category}"]`);
     if (radio) radio.checked = true;
   }
+  if (initial.author) authorInput.value = initial.author;
   if (initial.note) noteInput.value = initial.note;
 
   saveBtn.textContent = submitText;
@@ -176,12 +208,13 @@ function buildForm({ initial = {}, submitText = '保存标记', onSubmit, onCanc
     }
 
     const category = form.querySelector('input[name="category"]:checked').value;
+    const author = authorInput.value.trim();
     const note = noteInput.value.trim();
 
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中…';
     try {
-      await onSubmit({ name, category, note });
+      await onSubmit({ name, category, author, note });
     } catch (err) {
       errorEl.textContent = err.message;
       errorEl.hidden = false;
@@ -213,8 +246,10 @@ function openAddForm(latlng) {
   });
 
   const { form, nameInput } = buildForm({
+    initial: { author: loadAuthor() },
     onSubmit: async (payload) => {
       const created = await createMarker({ ...payload, ...latLngToXY(latlng) });
+      saveAuthor(payload.author);
       saved = true;
       map.removeLayer(draft);
       draftMarker = null;
@@ -243,6 +278,7 @@ function openEditForm(marker, layer) {
     submitText: '保存修改',
     onSubmit: async (payload) => {
       const updated = await updateMarker({ id: marker.id, ...payload });
+      saveAuthor(payload.author);
       Object.assign(marker, updated);
       layer.setIcon(pinIcon(marker.category));
       layer.setPopupContent(createInfoContent(marker, layer));

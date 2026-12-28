@@ -44,12 +44,17 @@ function validateFields(payload) {
   const data = payload ?? {};
   const name = typeof data.name === 'string' ? data.name.trim() : '';
   const note = typeof data.note === 'string' ? data.note.trim() : '';
+  const author = typeof data.author === 'string' ? data.author.trim() : '';
   const category = typeof data.category === 'string' ? data.category : '';
 
   if (!name || name.length > 40) return { error: '名称不能为空，且不超过 40 个字' };
   if (!CATEGORIES.has(category)) return { error: '分类只能是「美食」或「好玩」' };
+  if (author.length > 20) return { error: '添加人不能超过 20 个字' };
   if (note.length > 200) return { error: '备注不能超过 200 个字' };
-  return { name, note, category };
+
+  const fields = { name, note, category };
+  if (data.author !== undefined) fields.author = author;
+  return fields;
 }
 
 function validateMarker(payload) {
@@ -82,7 +87,12 @@ ipcMain.handle('markers:add', (event, payload) => {
     const maxId = markers.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0);
     const marker = {
       id: maxId + 1,
-      ...checked,
+      name: checked.name,
+      note: checked.note,
+      category: checked.category,
+      author: checked.author ?? '',
+      x: checked.x,
+      y: checked.y,
       createdAt: new Date().toISOString(),
     };
     markers.push(marker);

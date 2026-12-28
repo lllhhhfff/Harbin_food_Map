@@ -149,6 +149,14 @@ body {
   background: #1c7ed6;
 }
 
+.marker-info .marker-author {
+  margin: 7px 0 0;
+  font-size: 12px;
+  color: #868e96;
+  word-break: break-word;
+  user-select: text;
+}
+
 .marker-info .marker-note {
   margin: 8px 0 0;
   font-size: 13px;

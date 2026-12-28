@@ -44,6 +44,20 @@ async function run(win) {
 
   report.initial = await js(`window.harbinAPI.listMarkers()`);
 
+  report.initialView = await js(`new Promise((resolve) => {
+    const start = Date.now();
+    const tick = () => {
+      const mapEl = document.getElementById('map');
+      const r = document.querySelector('.leaflet-image-layer').getBoundingClientRect();
+      const mapRect = mapEl.getBoundingClientRect();
+      if ((r.width > 0 && r.width < 3000) || Date.now() - start > 4000) {
+        return resolve({ w: Math.round(r.width), h: Math.round(r.height), mapW: Math.round(mapRect.width), mapH: Math.round(mapRect.height) });
+      }
+      setTimeout(tick, 80);
+    };
+    tick();
+  })`);
+
   report.addFlow = await js(`(async () => {
     const mapEl = document.getElementById('map');
     const rect = mapEl.getBoundingClientRect();
@@ -58,6 +72,7 @@ async function run(win) {
     if (!form) return { ok: false, err: 'form not opened' };
     form.querySelector('input[name="name"]').value = '老厨家锅包肉';
     form.querySelector('input[value="fun"]').click();
+    form.querySelector('input[name="author"]').value = '小明';
     form.querySelector('textarea[name="note"]').value = '外酥里嫩，人均 60';
     form.requestSubmit();
     await new Promise((r) => setTimeout(r, 800));
@@ -65,6 +80,7 @@ async function run(win) {
       ok: true,
       popupTitle: document.querySelector('.marker-info .marker-title')?.textContent ?? null,
       popupBadge: document.querySelector('.marker-info .badge')?.textContent ?? null,
+      popupAuthor: document.querySelector('.marker-info .marker-author')?.textContent ?? null,
       pins: document.querySelectorAll('.leaflet-marker-icon.pin-icon').length,
     };
   })()`);
@@ -95,11 +111,13 @@ async function run(win) {
     const prefilled = {
       name: form.querySelector('input[name="name"]').value,
       category: form.querySelector('input[name="category"]:checked').value,
+      author: form.querySelector('input[name="author"]').value,
       note: form.querySelector('textarea[name="note"]').value,
       submitText: form.querySelector('.btn-save').textContent,
     };
     form.querySelector('input[name="name"]').value = '老厨家锅包肉(改)';
     form.querySelector('input[value="food"]').click();
+    form.querySelector('input[name="author"]').value = '小红';
     form.querySelector('textarea[name="note"]').value = '已改备注';
     form.requestSubmit();
     await new Promise((res) => setTimeout(res, 800));
@@ -108,6 +126,7 @@ async function run(win) {
       prefilled,
       title: document.querySelector('.marker-info .marker-title')?.textContent ?? null,
       badge: document.querySelector('.marker-info .badge')?.textContent ?? null,
+      author: document.querySelector('.marker-info .marker-author')?.textContent ?? null,
       note: document.querySelector('.marker-info .marker-note')?.textContent ?? null,
       pinFood: !!document.querySelector('.leaflet-marker-icon .pin-food'),
       pins: document.querySelectorAll('.leaflet-marker-icon.pin-icon').length,
@@ -144,6 +163,27 @@ async function run(win) {
     window.harbinAPI.deleteMarker(999),
   ])`);
 
+  report.authorPrefill = await js(`(async () => {
+    const mapEl = document.getElementById('map');
+    const rect = mapEl.getBoundingClientRect();
+    const opts = { bubbles: true, cancelable: true, view: window, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, button: 0 };
+    mapEl.dispatchEvent(new MouseEvent('mousedown', opts));
+    mapEl.dispatchEvent(new MouseEvent('mouseup', opts));
+    mapEl.dispatchEvent(new MouseEvent('click', opts));
+    await new Promise((r) => setTimeout(r, 300));
+    const form = document.querySelector('.marker-form');
+    if (!form) return { ok: false, err: 'add form not opened' };
+    const author = form.querySelector('input[name="author"]').value;
+    form.querySelector('.btn-cancel').click();
+    await new Promise((r) => setTimeout(r, 350));
+    return {
+      ok: true,
+      author,
+      formGone: !document.querySelector('.marker-form'),
+      pins: document.querySelectorAll('.leaflet-marker-icon.pin-icon').length,
+    };
+  })()`);
+
   await sleep(200);
   report.fileAfterDelete = readFileMarkers();
   report.finalList = await js(`window.harbinAPI.listMarkers()`);
@@ -154,27 +194,35 @@ async function run(win) {
   const f2 = report.fileAfterEdit?.[0];
   const ok =
     report.image.ok && report.image.w === 6912 && report.image.h === 6912 &&
+    report.initialView?.w > 900 && report.initialView?.w < 2000 &&
     report.initial?.ok === true && report.initial.data.length === 0 &&
     report.addFlow?.ok === true && report.addFlow.popupTitle === '老厨家锅包肉' &&
-    report.addFlow.popupBadge === '好玩' && report.addFlow.pins === 1 &&
+    report.addFlow.popupBadge === '好玩' && report.addFlow.popupAuthor === '添加人：小明' &&
+    report.addFlow.pins === 1 &&
     report.validation?.ok === false &&
     Array.isArray(report.fileAfterAdd) && report.fileAfterAdd.length === 1 &&
-    f1?.name === '老厨家锅包肉' && f1?.category === 'fun' && f1?.x > 0 && f1?.y > 0 &&
+    f1?.name === '老厨家锅包肉' && f1?.category === 'fun' && f1?.author === '小明' &&
+    f1?.x > 0 && f1?.y > 0 &&
     report.afterReload?.pins === 1 &&
     report.editFlow?.ok === true &&
     report.editFlow.prefilled?.name === '老厨家锅包肉' &&
     report.editFlow.prefilled?.category === 'fun' &&
+    report.editFlow.prefilled?.author === '小明' &&
     report.editFlow.prefilled?.note === '外酥里嫩，人均 60' &&
     report.editFlow.prefilled?.submitText === '保存修改' &&
     report.editFlow.title === '老厨家锅包肉(改)' && report.editFlow.badge === '美食' &&
+    report.editFlow.author === '添加人：小红' &&
     report.editFlow.note === '已改备注' && report.editFlow.pinFood === true &&
     report.editFlow.pins === 1 &&
     Array.isArray(report.fileAfterEdit) && report.fileAfterEdit.length === 1 &&
-    f2?.name === '老厨家锅包肉(改)' && f2?.category === 'food' && f2?.note === '已改备注' &&
+    f2?.name === '老厨家锅包肉(改)' && f2?.category === 'food' && f2?.author === '小红' &&
+    f2?.note === '已改备注' &&
     f2?.x === f1?.x && f2?.y === f1?.y && f2?.id === f1?.id &&
     report.deleteFlow?.ok === true && report.deleteFlow.backToInfo === true &&
     report.deleteFlow.pins === 0 && report.deleteFlow.infoGone === true &&
     report.notFound?.[0]?.ok === false && report.notFound?.[1]?.ok === false &&
+    report.authorPrefill?.ok === true && report.authorPrefill.author === '小红' &&
+    report.authorPrefill.formGone === true && report.authorPrefill.pins === 0 &&
     Array.isArray(report.fileAfterDelete) && report.fileAfterDelete.length === 0 &&
     report.finalList?.ok === true && report.finalList.data.length === 0 &&
     consoleLogs.filter((l) => l.level === 'error').length === 0;
