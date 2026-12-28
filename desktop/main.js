@@ -12,6 +12,7 @@ const DATA_FILE_NAME = 'markers.json';
 const CONFIG_FILE_NAME = 'admin-config.json';
 const SHARED_DIR_NAME = 'shared';
 const SHARED_FILE_NAME = 'markers.json';
+const SUBMISSIONS_DIR_NAME = 'submissions';
 const GIT_TIMEOUT_MS = 90000;
 
 const FIELD_LABELS = {
@@ -44,18 +45,78 @@ const MAP_BOUNDS = {
   east: 126.76025390625,
 };
 
+let adminWindow = null;
+
+function getBaseDir() {
+  return app.isPackaged ? path.dirname(app.getPath('exe')) : __dirname;
+}
+function getDataDir() {
+  return path.join(getBaseDir(), DATA_DIR_NAME);
+}
+function getDataFile() {
+  return path.join(getDataDir(), DATA_FILE_NAME);
+}
+function getConfigFile() {
+  return path.join(getDataDir(), CONFIG_FILE_NAME);
+}
+function getInboxDir() {
+  return path.join(getBaseDir(), 'inbox');
+}
+
+function readConfig() {
+  try {
+    const data = JSON.parse(fs.readFileSync(getConfigFile(), 'utf8'));
+    return data && typeof data === 'object' ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeConfig(config) {
+  try {
+    fs.mkdirSync(getDataDir(), { recursive: true });
+    fs.writeFileSync(getConfigFile(), JSON.stringify(config, null, 2) + '\n', 'utf8');
+  } catch {
+    return;
+  }
+}
+
+function isRepoRoot(dir) {
+  return fs.existsSync(path.join(dir, '.git')) && fs.existsSync(path.join(dir, 'desktop'));
+}
+
+function findRepoRoot() {
+  const configured = readConfig().repoPath;
+  if (typeof configured === 'string' && configured && isRepoRoot(configured)) return configured;
+
+  let dir = getBaseDir();
+  for (let i = 0; i < 8; i++) {
+    if (isRepoRoot(dir)) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+
+function getSharedFile(repoRoot) {
+  return path.join(repoRoot, SHARED_DIR_NAME, SHARED_FILE_NAME);
+}
+function getSubmissionsDir(repoRoot) {
+  return path.join(repoRoot, SUBMISSIONS_DIR_NAME);
+}
+
+/* ---------- 坐标 / 区域工具 ---------- */
+
 function round6(value) {
   return Math.round(value * 1e6) / 1e6;
 }
-
 function mercY(lat) {
   return Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
 }
-
 function invMercY(value) {
   return (180 / Math.PI) * (2 * Math.atan(Math.exp(value)) - Math.PI / 2);
 }
-
 const MERC_N = mercY(MAP_BOUNDS.north);
 const MERC_S = mercY(MAP_BOUNDS.south);
 
@@ -107,83 +168,20 @@ function guessArea(geo) {
   return best;
 }
 
-let adminWindow = null;
-
-function getBaseDir() {
-  return app.isPackaged ? path.dirname(app.getPath('exe')) : __dirname;
-}
-
-function getDataDir() {
-  return path.join(getBaseDir(), DATA_DIR_NAME);
-}
-
-function getDataFile() {
-  return path.join(getDataDir(), DATA_FILE_NAME);
-}
-
-function getConfigFile() {
-  return path.join(getDataDir(), CONFIG_FILE_NAME);
-}
-
-function getInboxDir() {
-  return path.join(getBaseDir(), 'inbox');
-}
-
-function readConfig() {
-  try {
-    const data = JSON.parse(fs.readFileSync(getConfigFile(), 'utf8'));
-    return data && typeof data === 'object' ? data : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeConfig(config) {
-  try {
-    fs.mkdirSync(getDataDir(), { recursive: true });
-    fs.writeFileSync(getConfigFile(), JSON.stringify(config, null, 2) + '\n', 'utf8');
-  } catch {
-    return;
-  }
-}
-
-function isRepoRoot(dir) {
-  return fs.existsSync(path.join(dir, '.git')) && fs.existsSync(path.join(dir, 'desktop'));
-}
-
-function findRepoRoot() {
-  const configured = readConfig().repoPath;
-  if (typeof configured === 'string' && configured && isRepoRoot(configured)) return configured;
-
-  let dir = getBaseDir();
-  for (let i = 0; i < 8; i++) {
-    if (isRepoRoot(dir)) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return null;
-}
-
-function getSharedFile(repoRoot) {
-  return path.join(repoRoot, SHARED_DIR_NAME, SHARED_FILE_NAME);
-}
-
-function getMapSize() {
-  try {
-    const meta = JSON.parse(
-      fs.readFileSync(path.join(__dirname, 'assets', 'map-meta.json'), 'utf8')
-    );
-    return { width: Number(meta.width) || 6912, height: Number(meta.height) || 6912 };
-  } catch {
-    return { width: 6912, height: 6912 };
-  }
-}
+/* ---------- 数据读写 ---------- */
 
 function readMarkerFile(file) {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
     return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function readRawJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch {
     return null;
   }
@@ -218,6 +216,8 @@ function ensureLocalData() {
   }
 }
 
+/* ---------- 校验与差异 ---------- */
+
 function validateFields(payload) {
   const data = payload ?? {};
   const name = typeof data.name === 'string' ? data.name.trim() : '';
@@ -230,9 +230,7 @@ function validateFields(payload) {
   if (!CATEGORIES.has(category)) return { error: '分类只能是「美食」或「好玩」' };
   if (author.length > 20) return { error: '添加人不能超过 20 个字' };
   if (note.length > 200) return { error: '备注不能超过 200 个字' };
-  if (data.area !== undefined && area !== '' && !AREAS.includes(area)) {
-    return { error: '区域不在可选范围内' };
-  }
+  if (data.area !== undefined && area !== '' && !AREAS.includes(area)) return { error: '区域不在可选范围内' };
 
   const fields = { name, note, category };
   if (data.author !== undefined) fields.author = author;
@@ -243,11 +241,8 @@ function validateFields(payload) {
 function validateMarker(payload) {
   const fields = validateFields(payload);
   if (fields.error) return fields;
-
   const geo = toGeo(payload);
-  if (!isGeoWithinMap(geo)) {
-    return { error: '标记位置不合法' };
-  }
+  if (!isGeoWithinMap(geo)) return { error: '标记位置不合法' };
   return { ...fields, lng: geo.lng, lat: geo.lat };
 }
 
@@ -310,8 +305,9 @@ function diffFields(before, after) {
   return fields;
 }
 
-function listInboxFiles() {
-  const dir = getInboxDir();
+/* ---------- 提交文件解析 ---------- */
+
+function listJsonFiles(dir) {
   try {
     return fs
       .readdirSync(dir, { withFileTypes: true })
@@ -324,14 +320,8 @@ function listInboxFiles() {
   }
 }
 
-function buildSubmission(fileName, localMarkers) {
-  const filePath = path.join(getInboxDir(), fileName);
-  const raw = readMarkerFile(filePath);
-  if (!raw) {
-    return { file: fileName, error: '文件无法解析或不是标记数组', items: [], invalidCount: 0, total: 0, missingLocal: 0 };
-  }
-
-  const localById = new Map(localMarkers.map((marker) => [Number(marker.id), marker]));
+function buildLegacySubmission(fileName, raw, localMarkers) {
+  const localById = new Map(localMarkers.map((m) => [Number(m.id), m]));
   const localSignatures = new Set(localMarkers.map(markerContentKey));
   const items = [];
   const seenIds = new Set();
@@ -346,15 +336,8 @@ function buildSubmission(fileName, localMarkers) {
     const submitId = Number(entry?.id);
     if (Number.isFinite(submitId)) seenIds.add(submitId);
     const existing = Number.isFinite(submitId) ? localById.get(submitId) : null;
-
     const geo = { lng: checked.lng, lat: checked.lat };
-    let area;
-    if (checked.area !== undefined) {
-      area = checked.area || '';
-    } else {
-      area = existing ? normalizeArea(existing.area) : guessArea(geo);
-    }
-
+    const area = checked.area !== undefined ? checked.area || '' : existing ? normalizeArea(existing.area) : guessArea(geo);
     const submitted = {
       name: checked.name,
       note: checked.note,
@@ -364,7 +347,6 @@ function buildSubmission(fileName, localMarkers) {
       lng: checked.lng,
       lat: checked.lat,
     };
-
     if (existing) {
       if (!sameContent(existing, submitted)) {
         items.push({
@@ -378,45 +360,145 @@ function buildSubmission(fileName, localMarkers) {
       items.push({
         key: `add:${index}`,
         type: 'add',
-        marker: {
-          ...submitted,
-          createdAt: typeof entry?.createdAt === 'string' ? entry.createdAt : '',
-        },
+        marker: { ...submitted, createdAt: typeof entry?.createdAt === 'string' ? entry.createdAt : '' },
         fields: [],
       });
     }
   });
 
   let missingLocal = 0;
-  for (const id of localById.keys()) {
-    if (!seenIds.has(id)) missingLocal++;
-  }
+  for (const id of localById.keys()) if (!seenIds.has(id)) missingLocal++;
 
-  return { file: fileName, error: null, items, invalidCount, total: raw.length, missingLocal };
+  return { file: fileName, kind: 'legacy', error: null, items, invalidCount, total: raw.length, missingLocal, meta: null };
 }
 
-function buildOwnChanges(localMarkers, sharedMarkers) {
-  const sharedById = new Map(sharedMarkers.map((marker) => [Number(marker.id), marker]));
-  const localById = new Map(localMarkers.map((marker) => [Number(marker.id), marker]));
-  const changes = [];
+function buildV2Submission(fileName, data, localMarkers) {
+  const localById = new Map(localMarkers.map((m) => [Number(m.id), m]));
+  const signatures = new Set(localMarkers.map(markerContentKey));
+  const items = [];
+  let invalidCount = 0;
+  const rawItems = Array.isArray(data.items) ? data.items : [];
 
-  for (const marker of localMarkers) {
-    const id = Number(marker.id);
-    const base = sharedById.get(id);
-    if (!base) {
-      changes.push({ key: `add:${id}`, type: 'add', marker, before: null, fields: [] });
-    } else if (!sameContent(base, marker)) {
-      changes.push({ key: `update:${id}`, type: 'update', marker, before: base, fields: diffFields(base, marker) });
+  rawItems.forEach((item, index) => {
+    if (!item || typeof item !== 'object') {
+      invalidCount++;
+      return;
     }
-  }
-  for (const marker of sharedMarkers) {
-    const id = Number(marker.id);
-    if (!localById.has(id)) {
-      changes.push({ key: `delete:${id}`, type: 'delete', marker, before: marker, fields: [] });
+    const action = item.action;
+    if (action === 'add') {
+      const checked = validateMarker(item.marker);
+      if (checked.error) {
+        invalidCount++;
+        return;
+      }
+      const geo = { lng: checked.lng, lat: checked.lat };
+      const area = checked.area !== undefined ? checked.area || guessArea(geo) : guessArea(geo);
+      const nextMarker = {
+        name: checked.name,
+        note: checked.note,
+        category: checked.category,
+        author: checked.author ?? '',
+        area,
+        lng: checked.lng,
+        lat: checked.lat,
+      };
+      const sig = markerContentKey(nextMarker);
+      if (signatures.has(sig)) return;
+      items.push({
+        key: `add:${index}`,
+        type: 'add',
+        marker: { ...nextMarker, createdAt: typeof item.marker?.createdAt === 'string' ? item.marker.createdAt : '' },
+        fields: [],
+      });
+      return;
     }
-  }
-  return changes;
+    if (action === 'update') {
+      const id = Number(item.id ?? item.marker?.id);
+      const existing = Number.isFinite(id) ? localById.get(id) : null;
+      if (!existing) {
+        invalidCount++;
+        return;
+      }
+      const source = item.marker && typeof item.marker === 'object' ? { ...item.marker } : {};
+      if (source.lng === undefined && source.x === undefined) {
+        source.lng = existing.lng;
+        source.lat = existing.lat;
+      }
+      const checked = validateMarker(source);
+      if (checked.error) {
+        invalidCount++;
+        return;
+      }
+      const geo = { lng: checked.lng, lat: checked.lat };
+      const area = checked.area !== undefined ? checked.area || '' : normalizeArea(existing.area);
+      const nextMarker = {
+        id,
+        name: checked.name,
+        note: checked.note,
+        category: checked.category,
+        author: checked.author ?? '',
+        area,
+        lng: checked.lng,
+        lat: checked.lat,
+        createdAt: typeof existing.createdAt === 'string' && existing.createdAt ? existing.createdAt : new Date().toISOString(),
+      };
+      if (sameContent(existing, nextMarker)) return;
+      items.push({
+        key: `update:${id}:${index}`,
+        type: 'update',
+        marker: nextMarker,
+        fields: diffFields(existing, nextMarker),
+      });
+      return;
+    }
+    if (action === 'delete') {
+      const id = Number(item.id ?? item.marker?.id);
+      const existing = Number.isFinite(id) ? localById.get(id) : null;
+      if (!existing) return;
+      items.push({
+        key: `delete:${id}:${index}`,
+        type: 'delete',
+        marker: existing,
+        fields: [],
+      });
+      return;
+    }
+    invalidCount++;
+  });
+
+  return {
+    file: fileName,
+    kind: 'v2',
+    error: null,
+    items,
+    invalidCount,
+    total: rawItems.length,
+    missingLocal: 0,
+    meta: {
+      submissionId: typeof data.submissionId === 'string' ? data.submissionId : '',
+      author: typeof data.author === 'string' ? data.author : '',
+      deviceId: typeof data.deviceId === 'string' ? data.deviceId : '',
+      createdAt: typeof data.createdAt === 'string' ? data.createdAt : '',
+      baseVersion: typeof data.baseVersion === 'string' ? data.baseVersion : '',
+    },
+  };
 }
+
+function buildSubmissionFromFile(filePath, fileName, location, localMarkers) {
+  const raw = readRawJson(filePath);
+  if (raw === null) {
+    return { file: fileName, location, kind: 'unknown', error: '文件无法解析或不是有效的提交', items: [], invalidCount: 0, total: 0, missingLocal: 0, meta: null };
+  }
+  if (Array.isArray(raw)) {
+    return { ...buildLegacySubmission(fileName, raw, localMarkers), location };
+  }
+  if (raw && typeof raw === 'object' && Array.isArray(raw.items)) {
+    return { ...buildV2Submission(fileName, raw, localMarkers), location };
+  }
+  return { file: fileName, location, kind: 'unknown', error: '文件不是有效的标记提交格式', items: [], invalidCount: 0, total: 0, missingLocal: 0, meta: null };
+}
+
+/* ---------- Git ---------- */
 
 async function runGit(repoRoot, args) {
   const { stdout, stderr } = await execFileAsync('git', args, {
@@ -429,21 +511,155 @@ async function runGit(repoRoot, args) {
   return `${stdout || ''}${stderr || ''}`.trim();
 }
 
+function gitFailureDetail(error) {
+  return [error?.stdout, error?.stderr, error?.message].filter(Boolean).join('\n').trim();
+}
+
+async function commitAndPush(repoRoot, message) {
+  const logs = [];
+  await runGit(repoRoot, ['add', '-A', '--', 'shared', 'submissions']);
+  logs.push('[git add] ok');
+  const status = await runGit(repoRoot, ['status', '--porcelain', '--', 'shared', 'submissions']);
+  if (!status) return { ok: true, changed: false, log: logs.join('\n') };
+
+  await runGit(repoRoot, ['commit', '-m', message, '--', 'shared', 'submissions']);
+  logs.push(`[git commit] ${message}`);
+
+  try {
+    await runGit(repoRoot, ['push']);
+    logs.push('[git push] ok');
+    return { ok: true, changed: true, log: logs.join('\n') };
+  } catch (firstErr) {
+    logs.push('[git push 失败，尝试 git pull --rebase 后重试] ' + gitFailureDetail(firstErr).slice(0, 500));
+    try {
+      await runGit(repoRoot, ['pull', '--rebase']);
+      logs.push('[git pull --rebase] ok');
+      await runGit(repoRoot, ['push']);
+      logs.push('[git push 重试] ok');
+      return { ok: true, changed: true, log: logs.join('\n') };
+    } catch (secondErr) {
+      const detail = gitFailureDetail(secondErr);
+      logs.push(detail);
+      const brief = detail.split(/\r?\n/).find((line) => /error|fatal|rejected|timed?\s*out|conflict/i.test(line)) || detail.split(/\r?\n/)[0] || '未知错误';
+      return { ok: false, changed: true, error: `已提交到本地 Git，但推送 GitHub 失败：${brief}`, log: logs.join('\n') };
+    }
+  }
+}
+
+/* ---------- 应用改动 ---------- */
+
+function applyItemsToMarkers(baseMarkers, items) {
+  const markers = baseMarkers.map((m) => ({ ...m }));
+  const signatures = new Set(markers.map(markerContentKey));
+  let applied = 0;
+  let skipped = 0;
+
+  for (const item of items) {
+    if (!item || !item.marker) {
+      skipped++;
+      continue;
+    }
+    if (item.type === 'delete') {
+      const id = Number(item.marker.id);
+      const index = markers.findIndex((m) => Number(m.id) === id);
+      if (index === -1) {
+        skipped++;
+        continue;
+      }
+      signatures.delete(markerContentKey(markers[index]));
+      markers.splice(index, 1);
+      applied++;
+      continue;
+    }
+    const checked = validateMarker(item.marker);
+    if (checked.error) {
+      skipped++;
+      continue;
+    }
+    const geo = { lng: checked.lng, lat: checked.lat };
+    if (item.type === 'update') {
+      const id = Number(item.marker.id);
+      const index = markers.findIndex((m) => Number(m.id) === id);
+      if (index === -1) {
+        skipped++;
+        continue;
+      }
+      const existing = markers[index];
+      const nextArea = checked.area !== undefined ? checked.area || '' : normalizeArea(existing.area);
+      const nextMarker = {
+        id: Number(existing.id),
+        name: checked.name,
+        note: checked.note,
+        category: checked.category,
+        author: checked.author ?? '',
+        area: nextArea,
+        lng: checked.lng,
+        lat: checked.lat,
+        createdAt: typeof existing.createdAt === 'string' && existing.createdAt ? existing.createdAt : new Date().toISOString(),
+      };
+      if (sameContent(existing, nextMarker)) {
+        skipped++;
+        continue;
+      }
+      signatures.delete(markerContentKey(existing));
+      markers[index] = nextMarker;
+      signatures.add(markerContentKey(nextMarker));
+      applied++;
+    } else if (item.type === 'add') {
+      const nextArea = checked.area !== undefined && checked.area !== '' ? checked.area : guessArea(geo);
+      const nextMarker = {
+        name: checked.name,
+        note: checked.note,
+        category: checked.category,
+        author: checked.author ?? '',
+        area: nextArea,
+        lng: checked.lng,
+        lat: checked.lat,
+      };
+      const sig = markerContentKey(nextMarker);
+      if (signatures.has(sig)) {
+        skipped++;
+        continue;
+      }
+      const maxId = markers.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0);
+      const createdAt = typeof item.marker.createdAt === 'string' && item.marker.createdAt ? item.marker.createdAt : new Date().toISOString();
+      markers.push({ id: maxId + 1, ...nextMarker, createdAt });
+      signatures.add(sig);
+      applied++;
+    } else {
+      skipped++;
+    }
+  }
+  return { markers, applied, skipped };
+}
+
+/* ---------- 管理端状态 ---------- */
+
 async function getAdminState() {
   const localMarkers = readMarkers();
   const repoRoot = findRepoRoot();
   let sharedMarkers = null;
   if (repoRoot) {
     const sharedFile = getSharedFile(repoRoot);
-    if (fs.existsSync(sharedFile)) {
-      sharedMarkers = readMarkerFile(sharedFile) ?? [];
-    }
+    if (fs.existsSync(sharedFile)) sharedMarkers = readMarkerFile(sharedFile) ?? [];
   }
 
-  const allSubmissions = listInboxFiles().map((fileName) => buildSubmission(fileName, localMarkers));
-  const submissions = allSubmissions.filter((submission) => submission.items.length > 0 || submission.error);
-  const processedSubmissions = allSubmissions.length - submissions.length;
-  const ownChanges = repoRoot ? buildOwnChanges(localMarkers, sharedMarkers ?? []) : [];
+  const submissions = [];
+  if (repoRoot) {
+    const submissionsDir = getSubmissionsDir(repoRoot);
+    for (const fileName of listJsonFiles(submissionsDir)) {
+      submissions.push(buildSubmissionFromFile(path.join(submissionsDir, fileName), fileName, 'github', localMarkers));
+    }
+  }
+  for (const fileName of listJsonFiles(getInboxDir())) {
+    submissions.push(buildSubmissionFromFile(path.join(getInboxDir(), fileName), fileName, 'inbox', localMarkers));
+  }
+  submissions.sort((a, b) => {
+    if (a.location !== b.location) return a.location === 'github' ? -1 : 1;
+    const ta = Date.parse(a.meta?.createdAt || '') || 0;
+    const tb = Date.parse(b.meta?.createdAt || '') || 0;
+    return tb - ta;
+  });
 
   let repoBranch = null;
   if (repoRoot) {
@@ -465,11 +681,12 @@ async function getAdminState() {
     repoRoot,
     repoBranch,
     inboxDir: getInboxDir(),
+    submissionsDir: repoRoot ? getSubmissionsDir(repoRoot) : null,
     submissions,
-    processedSubmissions,
-    ownChanges,
   };
 }
+
+/* ---------- IPC ---------- */
 
 ipcMain.handle('admin:state', async () => {
   try {
@@ -479,179 +696,109 @@ ipcMain.handle('admin:state', async () => {
   }
 });
 
-ipcMain.handle('admin:approve', (event, payload) => {
+ipcMain.handle('admin:refreshRepo', async () => {
+  const repoRoot = findRepoRoot();
+  if (!repoRoot) return { ok: false, error: '未找到 GitHub 项目目录，请先点击「选择项目目录…」' };
   try {
-    const items = Array.isArray(payload) ? payload : [];
-    if (!items.length) return { ok: false, error: '请先勾选要批准的改动' };
-
-    const markers = readMarkers();
-    const signatures = new Set(markers.map(markerContentKey));
-    let applied = 0;
-    let skipped = 0;
-
-    for (const item of items) {
-      if (!item || (item.type !== 'add' && item.type !== 'update') || !item.marker) {
-        skipped++;
-        continue;
-      }
-      const checked = validateMarker(item.marker);
-      if (checked.error) {
-        skipped++;
-        continue;
-      }
-      const geo = { lng: checked.lng, lat: checked.lat };
-      const fields = {
-        name: checked.name,
-        note: checked.note,
-        category: checked.category,
-        author: checked.author ?? '',
-        lng: checked.lng,
-        lat: checked.lat,
-      };
-      const area = checked.area !== undefined ? (checked.area || '') : null;
-
-      if (item.type === 'update') {
-        const id = Number(item.marker.id);
-        const index = markers.findIndex((marker) => Number(marker.id) === id);
-        if (index === -1) {
-          skipped++;
-          continue;
-        }
-        const existing = markers[index];
-        const nextArea = area !== null ? area : normalizeArea(existing.area);
-        const nextMarker = {
-          id: Number(existing.id),
-          name: fields.name,
-          note: fields.note,
-          category: fields.category,
-          author: fields.author,
-          area: nextArea,
-          lng: fields.lng,
-          lat: fields.lat,
-          createdAt: typeof existing.createdAt === 'string' && existing.createdAt ? existing.createdAt : new Date().toISOString(),
-        };
-        if (sameContent(existing, nextMarker)) {
-          skipped++;
-          continue;
-        }
-        signatures.delete(markerContentKey(existing));
-        markers[index] = nextMarker;
-        signatures.add(markerContentKey(nextMarker));
-        applied++;
-      } else {
-        const nextArea = area !== null && area !== '' ? area : guessArea(geo);
-        const nextMarker = {
-          name: fields.name,
-          note: fields.note,
-          category: fields.category,
-          author: fields.author,
-          area: nextArea,
-          lng: fields.lng,
-          lat: fields.lat,
-        };
-        const sig = markerContentKey(nextMarker);
-        if (signatures.has(sig)) {
-          skipped++;
-          continue;
-        }
-        const maxId = markers.reduce((max, marker) => Math.max(max, Number(marker.id) || 0), 0);
-        const createdAt =
-          typeof item.marker.createdAt === 'string' && item.marker.createdAt
-            ? item.marker.createdAt
-            : new Date().toISOString();
-        markers.push({ id: maxId + 1, ...nextMarker, createdAt });
-        signatures.add(sig);
-        applied++;
-      }
-    }
-
-    if (applied > 0) {
-      writeMarkers(markers);
-    }
-    return { ok: true, applied, skipped };
+    const log = await runGit(repoRoot, ['pull', '--rebase']);
+    return { ok: true, log: log || '已是最新' };
   } catch (err) {
-    return { ok: false, error: `批准失败: ${err.message}` };
+    const detail = gitFailureDetail(err);
+    const brief = detail.split(/\r?\n/).find((line) => /error|fatal|rejected|conflict/i.test(line)) || detail.split(/\r?\n/)[0] || '拉取失败';
+    return { ok: false, error: `从 GitHub 刷新失败：${brief}`, log: detail };
   }
 });
 
-ipcMain.handle('admin:upload', async (event, keysPayload) => {
-  const keys = new Set(Array.isArray(keysPayload) ? keysPayload.map(String) : []);
-  if (!keys.size) return { ok: false, error: '请先勾选要上传的改动' };
-
-  const repoRoot = findRepoRoot();
-  if (!repoRoot) return { ok: false, error: '未找到 GitHub 项目目录，请先点击「选择项目目录」' };
-
+ipcMain.handle('admin:resolveSubmission', async (event, payload) => {
   try {
+    const file = typeof payload?.file === 'string' ? payload.file : '';
+    const location = payload?.location === 'inbox' ? 'inbox' : 'github';
+    const action = payload?.action === 'ignore' ? 'ignore' : 'approve';
+    const keys = new Set(Array.isArray(payload?.keys) ? payload.keys.map(String) : []);
+    if (!file || !keys.size) return { ok: false, error: '请先勾选要处理的改动' };
+
+    const repoRoot = findRepoRoot();
+    if (location === 'github' && !repoRoot) return { ok: false, error: '未找到 GitHub 项目目录' };
+
+    const filePath = location === 'github'
+      ? path.join(getSubmissionsDir(repoRoot), path.basename(file))
+      : path.join(getInboxDir(), path.basename(file));
+    if (!fs.existsSync(filePath)) return { ok: false, error: '提交文件不存在，请刷新后重试' };
+
+    const raw = readRawJson(filePath);
+    if (raw === null) return { ok: false, error: '提交文件无法解析' };
     const localMarkers = readMarkers();
-    const sharedFile = getSharedFile(repoRoot);
-    let sharedMarkers = [];
-    if (fs.existsSync(sharedFile)) {
-      const parsed = readMarkerFile(sharedFile);
-      if (!parsed) return { ok: false, error: '仓库中的 shared/markers.json 无法解析，已中止上传' };
-      sharedMarkers = parsed;
-    }
+    const submission = Array.isArray(raw)
+      ? { ...buildLegacySubmission(file, raw, localMarkers) }
+      : buildV2Submission(file, raw, localMarkers);
 
-    const changes = buildOwnChanges(localMarkers, sharedMarkers).filter((change) => keys.has(change.key));
-    if (!changes.length) return { ok: false, error: '勾选的改动已不存在，请刷新后重试' };
+    const selectedItems = submission.items.filter((item) => keys.has(item.key));
+    if (!selectedItems.length) return { ok: false, error: '勾选的改动已不存在，请刷新后重试' };
+    const selectedIndices = new Set(
+      selectedItems.map((item) => Number(String(item.key).split(':').pop())).filter((n) => Number.isFinite(n))
+    );
 
-    const nextShared = sharedMarkers.map((marker) => ({ ...marker }));
-    let added = 0;
-    let updated = 0;
-    let deleted = 0;
+    let applied = 0;
+    let skipped = 0;
+    let publishLog = '';
+    let repoChanged = false;
+    let remaining = 0;
 
-    for (const change of changes) {
-      const id = Number(change.marker.id);
-      if (change.type === 'add') {
-        if (nextShared.some((marker) => Number(marker.id) === id)) {
-          const maxId = nextShared.reduce((max, marker) => Math.max(max, Number(marker.id) || 0), 0);
-          nextShared.push({ ...change.marker, id: maxId + 1 });
-        } else {
-          nextShared.push({ ...change.marker });
-        }
-        added++;
-      } else if (change.type === 'update') {
-        const index = nextShared.findIndex((marker) => Number(marker.id) === id);
-        if (index !== -1) {
-          nextShared[index] = { ...change.marker };
-          updated++;
-        }
-      } else if (change.type === 'delete') {
-        const index = nextShared.findIndex((marker) => Number(marker.id) === id);
-        if (index !== -1) {
-          nextShared.splice(index, 1);
-          deleted++;
-        }
+    if (action === 'approve') {
+      if (!repoRoot) return { ok: false, error: '未找到 GitHub 项目目录，无法发布' };
+      const sharedFile = getSharedFile(repoRoot);
+      let sharedMarkers = [];
+      if (fs.existsSync(sharedFile)) {
+        const parsed = readMarkerFile(sharedFile);
+        if (!parsed) return { ok: false, error: '仓库中的 shared/markers.json 无法解析' };
+        sharedMarkers = parsed;
+      }
+      const result = applyItemsToMarkers(sharedMarkers, selectedItems);
+      applied = result.applied;
+      skipped = result.skipped;
+      if (applied > 0) {
+        writeJsonFile(sharedFile, result.markers);
+        writeMarkers(result.markers);
       }
     }
 
-    writeJsonFile(sharedFile, nextShared);
-
-    const logs = [];
-    try {
-      await runGit(repoRoot, ['add', '--', 'shared/markers.json']);
-      logs.push('[git add] ok');
-      const status = await runGit(repoRoot, ['status', '--porcelain', '--', 'shared/markers.json']);
-      if (!status) {
-        return { ok: true, added: 0, updated: 0, deleted: 0, pushed: false, log: logs.join('\n') };
-      }
-      const summary = `data: 更新共享标记数据 (+${added} ~${updated} -${deleted})`;
-      await runGit(repoRoot, ['commit', '-m', summary, '--', 'shared/markers.json']);
-      logs.push(`[git commit] ${summary}`);
-      await runGit(repoRoot, ['push']);
-      logs.push('[git push] ok');
-      return { ok: true, added, updated, deleted, pushed: true, log: logs.join('\n') };
-    } catch (gitErr) {
-      const detail = [gitErr?.stdout, gitErr?.stderr, gitErr?.message].filter(Boolean).join('\n').trim();
-      logs.push(detail);
-      const brief = detail.split(/\r?\n/).find((line) => /error|fatal|rejected|timed?\s*out/i.test(line)) || detail.split(/\r?\n/)[0] || '未知错误';
-      return {
-        ok: false,
-        error: `已写入 shared/markers.json，但提交/推送 GitHub 失败：${brief}`,
-        log: logs.join('\n'),
-      };
+    remaining = Math.max(0, (Array.isArray(raw) ? raw.length : raw.items.length) - selectedIndices.size);
+    if (remaining === 0) {
+      fs.rmSync(filePath, { force: true });
+    } else if (Array.isArray(raw)) {
+      const nextRaw = raw.filter((_, index) => !selectedIndices.has(index));
+      writeJsonFile(filePath, nextRaw);
+    } else {
+      const nextItems = raw.items.filter((_, index) => !selectedIndices.has(index));
+      writeJsonFile(filePath, { ...raw, items: nextItems });
     }
+    if (location === 'github') repoChanged = true;
+
+    if (repoRoot && (action === 'approve' || repoChanged)) {
+      const author = submission.meta?.author || file.replace(/\.json$/i, '');
+      const message = action === 'approve'
+        ? `review: 同意 ${author} 的提交（批准 ${applied} 项${skipped ? `，跳过 ${skipped} 项` : ''}）`
+        : `review: 忽略 ${author} 的提交项（${selectedIndices.size} 项）`;
+      const gitResult = await commitAndPush(repoRoot, message);
+      publishLog = gitResult.log;
+      if (!gitResult.ok) {
+        return { ok: false, error: gitResult.error, log: publishLog, applied };
+      }
+      repoChanged = gitResult.changed;
+    }
+
+    return {
+      ok: true,
+      action,
+      applied: action === 'approve' ? applied : 0,
+      skipped: action === 'approve' ? skipped : 0,
+      ignored: action === 'ignore' ? selectedIndices.size : 0,
+      remaining,
+      published: repoChanged,
+      log: publishLog,
+    };
   } catch (err) {
-    return { ok: false, error: `上传失败: ${err.message}` };
+    return { ok: false, error: `处理失败: ${err.message}` };
   }
 });
 
@@ -677,15 +824,15 @@ ipcMain.handle('admin:importFile', async () => {
     if (result.canceled || !result.filePaths.length) return { ok: true, canceled: true };
 
     const src = result.filePaths[0];
-    if (!readMarkerFile(src)) return { ok: false, error: '该文件不是有效的标记数据（应为 JSON 数组）' };
+    const raw = readRawJson(src);
+    const valid = Array.isArray(raw) || (raw && typeof raw === 'object' && Array.isArray(raw.items));
+    if (!valid) return { ok: false, error: '该文件不是有效的标记提交（JSON 数组或带 items 的提交对象）' };
 
     const inboxDir = getInboxDir();
     fs.mkdirSync(inboxDir, { recursive: true });
     const parsed = path.parse(src);
     let targetName = `${parsed.name}.json`;
-    if (fs.existsSync(path.join(inboxDir, targetName))) {
-      targetName = `${parsed.name}-${Date.now()}.json`;
-    }
+    if (fs.existsSync(path.join(inboxDir, targetName))) targetName = `${parsed.name}-${Date.now()}.json`;
     fs.copyFileSync(src, path.join(inboxDir, targetName));
     return { ok: true, imported: targetName };
   } catch (err) {
@@ -701,11 +848,8 @@ ipcMain.handle('admin:chooseRepo', async () => {
       properties: ['openDirectory'],
     });
     if (result.canceled || !result.filePaths.length) return { ok: true, canceled: true };
-
     const dir = result.filePaths[0];
-    if (!isRepoRoot(dir)) {
-      return { ok: false, error: '所选文件夹不是本项目的 Git 仓库根目录（需同时包含 .git 和 desktop 文件夹）' };
-    }
+    if (!isRepoRoot(dir)) return { ok: false, error: '所选文件夹不是本项目的 Git 仓库根目录（需同时包含 .git 和 desktop 文件夹）' };
     writeConfig({ ...readConfig(), repoPath: dir });
     return { ok: true };
   } catch (err) {
@@ -745,7 +889,6 @@ function createAdminWindow() {
   adminWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   adminWindow.webContents.on('will-navigate', (event) => event.preventDefault());
   adminWindow.loadFile(path.join(__dirname, 'renderer', 'admin.html'));
-
   return adminWindow;
 }
 

@@ -22,24 +22,29 @@ const CATEGORY_LABEL = { food: '美食', fun: '好玩' };
 const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
 const STORAGE_KEY = 'harbin-food-map-markers';
 const SYNC_BASE_KEY = 'harbin-food-map-sync-base';
-const PENDING_EDITS_KEY = 'harbin-food-map-pending-edits';
+const PENDING_CHANGES_KEY = 'harbin-food-map-pending-changes';
+const LEGACY_PENDING_KEY = 'harbin-food-map-pending-edits';
 const MODE_STORAGE_KEY = 'harbin-food-map-mode';
 const PANEL_STORAGE_KEY = 'harbin-food-map-panel-open';
+const DEVICE_STORAGE_KEY = 'harbin-food-map-device';
+const LAST_SUBMISSION_KEY = 'harbin-food-map-last-submission';
 const REMOTE_URLS = [
   'https://raw.githubusercontent.com/lllhhhfff/Harbin_food_Map/main/shared/markers.json',
   'https://cdn.jsdelivr.net/gh/lllhhhfff/Harbin_food_Map@main/shared/markers.json',
 ];
 const AMAP_CENTER = [126.592, 45.762];
 const bridge = window.HarbinBridge || null;
+const githubConfig = window.__GITHUB_CONFIG__ || null;
 
 let markers = [];
-let pendingEdits = {};
+let pendingChanges = {};
 let mode = 'viewer';
 let selectedArea = '全部';
 let panelOpen = false;
 let syncing = false;
 let syncResolver = null;
 let mapBackend = null;
+let submitting = false;
 
 window.__onRemoteMarkers = (json, error) => {
   if (syncResolver) syncResolver(json, error);
@@ -108,6 +113,76 @@ function guessArea(geo) {
 
 function normalizeArea(value) {
   return AREAS.includes(value) ? value : '';
+}
+
+/* ---------- 通用工具 ---------- */
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function hashString(text) {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function randomHex(bytes) {
+  let out = '';
+  if (window.crypto && window.crypto.getRandomValues) {
+    const arr = new Uint8Array(bytes);
+    window.crypto.getRandomValues(arr);
+    out = Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+  } else {
+    for (let i = 0; i < bytes; i++) out += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function getDeviceId() {
+  let id = '';
+  try {
+    id = localStorage.getItem(DEVICE_STORAGE_KEY) || '';
+  } catch {
+    id = '';
+  }
+  if (!id) {
+    id = `dev-${randomHex(4)}`;
+    try {
+      localStorage.setItem(DEVICE_STORAGE_KEY, id);
+    } catch {
+      return id;
+    }
+  }
+  return id.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function formatStamp(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+function formatTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso || '');
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function bytesToBase64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 /* ---------- 本地数据存取 ---------- */
@@ -203,18 +278,60 @@ function saveAuthor(author) {
   }
 }
 
-function loadPendingEdits() {
+function normalizePendingEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (entry.action === 'delete') return { action: 'delete' };
+  if (entry.action === 'update' || entry.name !== undefined) {
+    return {
+      action: 'update',
+      name: typeof entry.name === 'string' ? entry.name : '',
+      category: entry.category === 'fun' ? 'fun' : 'food',
+      author: typeof entry.author === 'string' ? entry.author : '',
+      note: typeof entry.note === 'string' ? entry.note : '',
+      area: normalizeArea(entry.area),
+    };
+  }
+  return null;
+}
+
+function loadPendingChanges() {
+  pendingChanges = {};
   try {
-    const parsed = JSON.parse(localStorage.getItem(PENDING_EDITS_KEY) || '{}');
-    pendingEdits = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    const rawNew = localStorage.getItem(PENDING_CHANGES_KEY);
+    if (rawNew) {
+      const parsed = JSON.parse(rawNew);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, entry] of Object.entries(parsed)) {
+          const normalized = normalizePendingEntry(entry);
+          if (normalized) pendingChanges[key] = normalized;
+        }
+      }
+    } else {
+      const rawLegacy = localStorage.getItem(LEGACY_PENDING_KEY);
+      if (rawLegacy) {
+        const parsed = JSON.parse(rawLegacy);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [key, entry] of Object.entries(parsed)) {
+            const normalized = normalizePendingEntry({ ...entry, action: 'update' });
+            if (normalized) pendingChanges[key] = normalized;
+          }
+          savePendingChanges();
+          try {
+            localStorage.removeItem(LEGACY_PENDING_KEY);
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
   } catch {
-    pendingEdits = {};
+    pendingChanges = {};
   }
 }
 
-function savePendingEdits() {
+function savePendingChanges() {
   try {
-    localStorage.setItem(PENDING_EDITS_KEY, JSON.stringify(pendingEdits));
+    localStorage.setItem(PENDING_CHANGES_KEY, JSON.stringify(pendingChanges));
   } catch {
     return;
   }
@@ -254,6 +371,160 @@ function saveSyncBase(remoteMarkers) {
   }
 }
 
+function loadLastSubmission() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LAST_SUBMISSION_KEY) || 'null');
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastSubmission(info) {
+  try {
+    if (info) localStorage.setItem(LAST_SUBMISSION_KEY, JSON.stringify(info));
+    else localStorage.removeItem(LAST_SUBMISSION_KEY);
+  } catch {
+    return;
+  }
+}
+
+function pendingDrafts() {
+  return markers.filter((m) => m.localOnly === true);
+}
+
+function pendingUpdates() {
+  return markers
+    .filter((m) => !m.localOnly && pendingChanges[String(m.id)] && pendingChanges[String(m.id)].action === 'update')
+    .map((m) => ({ marker: m, change: pendingChanges[String(m.id)] }));
+}
+
+function pendingDeletes() {
+  return markers
+    .filter((m) => !m.localOnly && pendingChanges[String(m.id)] && pendingChanges[String(m.id)].action === 'delete')
+    .map((m) => ({ marker: m, change: pendingChanges[String(m.id)] }));
+}
+
+function pendingCount() {
+  return pendingDrafts().length + pendingUpdates().length + pendingDeletes().length;
+}
+
+/* ---------- 提交内容构建 ---------- */
+
+function buildSubmissionItems() {
+  const items = [];
+  for (const marker of markers) {
+    if (marker.localOnly === true) {
+      items.push({
+        action: 'add',
+        clientId: Number(marker.id),
+        marker: {
+          name: marker.name,
+          note: marker.note || '',
+          category: marker.category,
+          author: marker.author || '',
+          area: marker.area || '',
+          lng: marker.lng,
+          lat: marker.lat,
+          createdAt: marker.createdAt,
+        },
+      });
+    }
+  }
+  for (const marker of markers) {
+    if (marker.localOnly === true) continue;
+    const change = pendingChanges[String(marker.id)];
+    if (!change) continue;
+    if (change.action === 'update') {
+      items.push({
+        action: 'update',
+        id: Number(marker.id),
+        marker: {
+          id: Number(marker.id),
+          name: change.name,
+          note: change.note || '',
+          category: change.category,
+          author: change.author || '',
+          area: change.area || '',
+          lng: marker.lng,
+          lat: marker.lat,
+          createdAt: marker.createdAt,
+        },
+      });
+    } else if (change.action === 'delete') {
+      items.push({
+        action: 'delete',
+        id: Number(marker.id),
+        marker: {
+          id: Number(marker.id),
+          name: marker.name,
+          note: marker.note || '',
+          category: marker.category,
+          author: marker.author || '',
+          area: marker.area || '',
+          lng: marker.lng,
+          lat: marker.lat,
+        },
+      });
+    }
+  }
+  return items;
+}
+
+function buildLegacySnapshot() {
+  return markers.map((marker) => {
+    const base = {
+      id: Number(marker.id),
+      name: marker.name,
+      note: marker.note || '',
+      category: marker.category,
+      author: marker.author || '',
+      area: marker.area || '',
+      lng: marker.lng,
+      lat: marker.lat,
+      createdAt: marker.createdAt,
+    };
+    const change = marker.localOnly ? null : pendingChanges[String(marker.id)];
+    if (change && change.action === 'update') {
+      return {
+        ...base,
+        name: change.name,
+        note: change.note || '',
+        category: change.category,
+        author: change.author || '',
+        area: change.area || '',
+      };
+    }
+    return base;
+  });
+}
+
+function currentPendingSignature() {
+  const items = buildSubmissionItems();
+  if (!items.length) return null;
+  return hashString(JSON.stringify(items));
+}
+
+function buildSubmissionPayload() {
+  const items = buildSubmissionItems();
+  if (!items.length) return null;
+  const now = new Date();
+  const author = (loadAuthor() || '匿名').trim();
+  const deviceId = getDeviceId();
+  const payload = {
+    format: 'harbin-food-map-submission',
+    version: 2,
+    submissionId: `sub-${formatStamp(now)}-${randomHex(4)}`,
+    author,
+    deviceId,
+    createdAt: now.toISOString(),
+    baseVersion: hashString(JSON.stringify(loadSyncBase())),
+    items,
+    markers: buildLegacySnapshot(),
+  };
+  return { payload, items, author, deviceId, now };
+}
+
 /* ---------- 状态提示与面板 ---------- */
 
 function showStatus(text, isError = false) {
@@ -263,11 +534,6 @@ function showStatus(text, isError = false) {
   hint.textContent = text;
   hint.className = isError ? 'status-hint status-hint-error' : 'status-hint';
   if (!panelOpen) setPanelOpen(true);
-}
-
-function clearStatus() {
-  const hint = document.getElementById('status-hint');
-  if (hint) hint.hidden = true;
 }
 
 function setPanelOpen(open) {
@@ -281,6 +547,11 @@ function setPanelOpen(open) {
   } catch {
     return;
   }
+}
+
+function updatePendingBadge() {
+  const btn = document.getElementById('pending-btn');
+  if (btn) btn.textContent = `待提交 (${pendingCount()})`;
 }
 
 function updateModeUi() {
@@ -297,11 +568,12 @@ function updateModeUi() {
   if (hint) {
     hint.textContent =
       mode === 'contributor'
-        ? '点击地图添加标记；可编辑/删除自己的草稿，已发布标记可提交修改建议'
+        ? '点击地图添加标记；修改/删除建议会进入「待提交」，提交后由管理员同意'
         : '当前为使用者模式（只读）：可浏览、筛选、同步内容';
   }
-  const exportBtn = document.getElementById('export-btn');
-  if (exportBtn) exportBtn.hidden = mode !== 'contributor';
+  const pendingBtn = document.getElementById('pending-btn');
+  if (pendingBtn) pendingBtn.hidden = mode !== 'contributor';
+  updatePendingBadge();
 }
 
 /* ---------- 底部弹层 ---------- */
@@ -324,13 +596,6 @@ function closeSheet() {
   }
   if (overlay) overlay.hidden = true;
   if (sheet) sheet.textContent = '';
-}
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
 }
 
 function createSheetHead(title) {
@@ -357,7 +622,7 @@ function matchesAreaFilter(marker) {
   return marker.area === selectedArea;
 }
 
-/* ---------- 地图后端 ---------- */
+/* ---------- 地图后端（与之前一致） ---------- */
 
 function loadAmapScript(config) {
   return new Promise((resolve, reject) => {
@@ -580,39 +845,37 @@ function visibleMarkers() {
 
 function renderMarkers() {
   renderAreaFilters();
+  updatePendingBadge();
   if (!mapBackend) return;
   mapBackend.setMarkers(visibleMarkers(), (marker) => openInfoSheet(Number(marker.id)));
 }
 
-/* ---------- 弹层：信息 / 表单 / 确认 ---------- */
+/* ---------- 弹层：信息 / 待提交 / 表单 / 确认 ---------- */
 
 function openInfoSheet(markerId) {
   const marker = findMarker(markerId);
   if (!marker) return;
+  const change = marker.localOnly ? null : pendingChanges[String(marker.id)];
 
   const wrap = el('div', 'marker-info');
   wrap.appendChild(createSheetHead('标记详情'));
-
   wrap.appendChild(el('p', 'info-title', marker.name));
 
   const tags = el('div', 'info-tags');
   tags.appendChild(el('span', `badge badge-${marker.category}`, CATEGORY_LABEL[marker.category] ?? marker.category));
-  if (marker.localOnly) tags.appendChild(el('span', 'tag tag-draft', '草稿 · 未提交'));
-  if (pendingEdits[String(marker.id)]) tags.appendChild(el('span', 'tag tag-review', '待审核修改建议'));
-  if (!marker.localOnly) tags.appendChild(el('span', 'tag', '已发布'));
+  if (marker.localOnly) tags.appendChild(el('span', 'tag tag-draft', '草稿 · 待提交新增'));
+  else if (change && change.action === 'update') tags.appendChild(el('span', 'tag tag-review', '待同意修改'));
+  else if (change && change.action === 'delete') tags.appendChild(el('span', 'tag tag-review', '待同意删除'));
+  else tags.appendChild(el('span', 'tag', '已发布'));
   wrap.appendChild(tags);
 
   const areaLine = el('p', 'info-meta');
   areaLine.append(el('span', 'meta-label', '区域：'), marker.area || '未分区');
   wrap.appendChild(areaLine);
-
   const authorLine = el('p', 'info-meta');
   authorLine.append(el('span', 'meta-label', '添加人：'), marker.author || '未填写');
   wrap.appendChild(authorLine);
-
-  if (marker.note) {
-    wrap.appendChild(el('p', 'info-note', marker.note));
-  }
+  if (marker.note) wrap.appendChild(el('p', 'info-note', marker.note));
 
   const actions = el('div', 'sheet-actions');
   if (mode === 'contributor') {
@@ -624,11 +887,30 @@ function openInfoSheet(markerId) {
       deleteBtn.type = 'button';
       deleteBtn.addEventListener('click', () => openDeleteConfirmSheet(marker.id));
       actions.append(editBtn, deleteBtn);
+    } else if (change && change.action === 'delete') {
+      const withdrawBtn = el('button', 'btn btn-secondary', '撤回删除建议');
+      withdrawBtn.type = 'button';
+      withdrawBtn.addEventListener('click', () => withdrawChange(marker.id));
+      actions.appendChild(withdrawBtn);
+    } else if (change && change.action === 'update') {
+      const editBtn = el('button', 'btn btn-primary', '编辑建议');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openSuggestionSheet(marker.id));
+      const withdrawBtn = el('button', 'btn btn-secondary', '撤回建议');
+      withdrawBtn.type = 'button';
+      withdrawBtn.addEventListener('click', () => withdrawChange(marker.id));
+      const deleteBtn = el('button', 'btn btn-danger', '建议删除');
+      deleteBtn.type = 'button';
+      deleteBtn.addEventListener('click', () => openDeleteSuggestionConfirm(marker.id));
+      actions.append(editBtn, withdrawBtn, deleteBtn);
     } else {
-      const suggestBtn = el('button', 'btn btn-primary', pendingEdits[String(marker.id)] ? '编辑修改建议' : '提交修改建议');
+      const suggestBtn = el('button', 'btn btn-primary', '提交修改建议');
       suggestBtn.type = 'button';
       suggestBtn.addEventListener('click', () => openSuggestionSheet(marker.id));
-      actions.appendChild(suggestBtn);
+      const deleteBtn = el('button', 'btn btn-secondary', '建议删除');
+      deleteBtn.type = 'button';
+      deleteBtn.addEventListener('click', () => openDeleteSuggestionConfirm(marker.id));
+      actions.append(suggestBtn, deleteBtn);
     }
   } else {
     const closeBtn = el('button', 'btn btn-cancel', '关闭');
@@ -636,6 +918,106 @@ function openInfoSheet(markerId) {
     closeBtn.addEventListener('click', closeSheet);
     actions.appendChild(closeBtn);
   }
+  wrap.appendChild(actions);
+  openSheet(wrap);
+}
+
+function openPendingSheet() {
+  const wrap = el('div', 'pending-sheet');
+  wrap.appendChild(createSheetHead('待提交改动'));
+
+  const drafts = pendingDrafts();
+  const updates = pendingUpdates();
+  const deletes = pendingDeletes();
+  const total = drafts.length + updates.length + deletes.length;
+
+  if (!total) {
+    wrap.appendChild(
+      el('p', 'pending-empty', '还没有待提交的改动。\n添加标记、对已发布标记提交修改建议或删除建议后，会出现在这里。')
+    );
+  } else {
+    const list = el('ul', 'pending-list');
+    for (const marker of drafts) {
+      const li = el('li', 'pending-item');
+      const main = el('div', 'pending-main');
+      const row = el('div', 'pending-row');
+      row.append(el('span', 'badge-action badge-add', '新增'), el('span', 'pending-title', marker.name));
+      main.appendChild(row);
+      main.appendChild(el('div', 'pending-sub', `分类：${CATEGORY_LABEL[marker.category]} · 区域：${marker.area || '未分区'}${marker.note ? ' · ' + marker.note : ''}`));
+      const actions = el('div', 'pending-actions');
+      const editBtn = el('button', 'mini-btn', '编辑');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openEditDraftSheet(marker.id));
+      const delBtn = el('button', 'mini-btn mini-btn-danger', '删除');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => openDeleteConfirmSheet(marker.id));
+      actions.append(editBtn, delBtn);
+      li.append(main, actions);
+      list.appendChild(li);
+    }
+    for (const { marker, change } of updates) {
+      const li = el('li', 'pending-item');
+      const main = el('div', 'pending-main');
+      const row = el('div', 'pending-row');
+      row.append(el('span', 'badge-action badge-update', '修改'), el('span', 'pending-title', marker.name));
+      main.appendChild(row);
+      const parts = [];
+      if (change.name !== marker.name) parts.push(`名称 → ${change.name}`);
+      if (change.category !== marker.category) parts.push(`分类 → ${CATEGORY_LABEL[change.category]}`);
+      if ((change.area || '') !== (marker.area || '')) parts.push(`区域 → ${change.area || '未分区'}`);
+      if ((change.author || '') !== (marker.author || '')) parts.push(`添加人 → ${change.author || '未填写'}`);
+      if ((change.note || '') !== (marker.note || '')) parts.push('备注已修改');
+      main.appendChild(el('div', 'pending-sub', parts.length ? parts.join('；') : '已提交修改建议'));
+      const actions = el('div', 'pending-actions');
+      const editBtn = el('button', 'mini-btn', '编辑');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openSuggestionSheet(marker.id));
+      const withdrawBtn = el('button', 'mini-btn mini-btn-danger', '撤回');
+      withdrawBtn.type = 'button';
+      withdrawBtn.addEventListener('click', () => withdrawChange(marker.id, true));
+      actions.append(editBtn, withdrawBtn);
+      li.append(main, actions);
+      list.appendChild(li);
+    }
+    for (const { marker } of deletes) {
+      const li = el('li', 'pending-item');
+      const main = el('div', 'pending-main');
+      const row = el('div', 'pending-row');
+      row.append(el('span', 'badge-action badge-delete', '删除'), el('span', 'pending-title', marker.name));
+      main.appendChild(row);
+      main.appendChild(el('div', 'pending-sub', '建议管理员删除该已发布标记'));
+      const actions = el('div', 'pending-actions');
+      const withdrawBtn = el('button', 'mini-btn', '撤回');
+      withdrawBtn.type = 'button';
+      withdrawBtn.addEventListener('click', () => withdrawChange(marker.id, true));
+      actions.appendChild(withdrawBtn);
+      li.append(main, actions);
+      list.appendChild(li);
+    }
+    wrap.appendChild(list);
+  }
+
+  const lastSubmission = loadLastSubmission();
+  if (lastSubmission) {
+    const signature = currentPendingSignature();
+    let statusText = `已于 ${formatTime(lastSubmission.submittedAt)} 提交 ${lastSubmission.itemCount} 项到 GitHub，等待管理员同意`;
+    if (!signature) statusText = `上次提交（${formatTime(lastSubmission.submittedAt)}）已全部处理完成`;
+    else if (signature !== lastSubmission.signature) statusText = `上次提交（${formatTime(lastSubmission.submittedAt)}，${lastSubmission.itemCount} 项）之后有新修改，可重新提交更新`;
+    wrap.appendChild(el('p', 'pending-status', statusText));
+  }
+
+  const actions = el('div', 'sheet-actions');
+  const githubBtn = el('button', 'btn btn-primary', submitting ? '正在提交…' : '提交到 GitHub');
+  githubBtn.type = 'button';
+  githubBtn.id = 'submit-github-btn';
+  githubBtn.disabled = total === 0 || submitting;
+  githubBtn.addEventListener('click', submitToGitHub);
+  const exportBtn = el('button', 'btn btn-secondary', '导出文件（备用）');
+  exportBtn.type = 'button';
+  exportBtn.id = 'export-fallback-btn';
+  exportBtn.disabled = total === 0 || submitting;
+  exportBtn.addEventListener('click', exportSubmission);
+  actions.append(githubBtn, exportBtn);
   wrap.appendChild(actions);
   openSheet(wrap);
 }
@@ -648,14 +1030,14 @@ function buildFormSheet({ title, initial = {}, submitText = '保存', onSubmit }
   form.noValidate = true;
 
   const nameField = el('div', 'field');
-  const nameLabel = el('label', '', '名称');
+  nameField.appendChild(el('label', '', '名称'));
   const nameInput = document.createElement('input');
   nameInput.type = 'text';
   nameInput.name = 'name';
   nameInput.maxLength = 40;
   nameInput.placeholder = '例如：老厨家锅包肉';
   nameInput.value = initial.name || '';
-  nameField.append(nameLabel, nameInput);
+  nameField.appendChild(nameInput);
   form.appendChild(nameField);
 
   const categoryField = el('div', 'field');
@@ -783,7 +1165,7 @@ function openAddSheet(geo) {
       saveAuthor(payload.author);
       closeSheet();
       renderMarkers();
-      showStatus('已添加标记（草稿），点击「提交给管理员」发给管理员审核');
+      showStatus(`已加入待提交（新增），当前待提交 ${pendingCount()} 项`);
     },
   });
   areaSelect.addEventListener('change', () => {
@@ -794,9 +1176,7 @@ function openAddSheet(geo) {
     mapBackend
       .reverseGeocode(geo)
       .then((area) => {
-        if (!areaTouched && AREAS.includes(area) && areaSelect.value !== area) {
-          areaSelect.value = area;
-        }
+        if (!areaTouched && AREAS.includes(area) && areaSelect.value !== area) areaSelect.value = area;
       })
       .catch(() => {});
   }
@@ -823,48 +1203,69 @@ function openEditDraftSheet(markerId) {
 function openSuggestionSheet(markerId) {
   const marker = findMarker(markerId);
   if (!marker || marker.localOnly) return;
-  const existing = pendingEdits[String(marker.id)] || {};
+  const change = pendingChanges[String(marker.id)];
+  const existing = change && change.action === 'update' ? change : {};
   const { element } = buildFormSheet({
     title: '提交修改建议',
     initial: { ...marker, ...existing },
     submitText: '保存建议',
     onSubmit: async (payload) => {
-      pendingEdits[String(marker.id)] = payload;
-      savePendingEdits();
+      pendingChanges[String(marker.id)] = { action: 'update', ...payload };
+      savePendingChanges();
       saveAuthor(payload.author);
       closeSheet();
       renderMarkers();
-      showStatus('修改建议已保存，点击「提交给管理员」发给管理员审核');
+      showStatus(`修改建议已加入待提交，当前待提交 ${pendingCount()} 项`);
     },
   });
   openSheet(element);
 }
 
+function openDeleteSuggestionConfirm(markerId) {
+  const marker = findMarker(markerId);
+  if (!marker || marker.localOnly) return;
+  openConfirmSheet({
+    title: '建议删除标记',
+    message: `确定向管理员建议删除「${marker.name}」吗？管理员同意后才会正式删除。`,
+    confirmText: '提交删除建议',
+    onConfirm: () => {
+      pendingChanges[String(marker.id)] = { action: 'delete' };
+      savePendingChanges();
+      renderMarkers();
+      showStatus(`删除建议已加入待提交，当前待提交 ${pendingCount()} 项`);
+    },
+  });
+}
+
+function withdrawChange(markerId, reopenPending = false) {
+  const key = String(markerId);
+  if (!pendingChanges[key]) return;
+  delete pendingChanges[key];
+  savePendingChanges();
+  renderMarkers();
+  showStatus('已撤回该建议');
+  if (reopenPending) openPendingSheet();
+  else closeSheet();
+}
+
 function openDeleteConfirmSheet(markerId) {
   const marker = findMarker(markerId);
   if (!marker || !marker.localOnly) return;
-  const wrap = el('div', 'confirm-box');
-  wrap.appendChild(createSheetHead('删除草稿'));
-  wrap.appendChild(el('p', 'confirm-text', `确定删除草稿「${marker.name}」吗？删除后不可恢复。`));
-  const actions = el('div', 'sheet-actions');
-  const cancelBtn = el('button', 'btn btn-cancel', '取消');
-  cancelBtn.type = 'button';
-  cancelBtn.addEventListener('click', closeSheet);
-  const deleteBtn = el('button', 'btn btn-danger', '删除');
-  deleteBtn.type = 'button';
-  deleteBtn.addEventListener('click', () => {
-    const nextList = markers.filter((m) => Number(m.id) !== Number(marker.id));
-    if (!commit(nextList)) {
-      showStatus('删除失败，请重试', true);
-      return;
-    }
-    closeSheet();
-    renderMarkers();
-    showStatus('草稿标记已删除');
+  openConfirmSheet({
+    title: '删除草稿',
+    message: `确定删除草稿「${marker.name}」吗？删除后不可恢复。`,
+    confirmText: '删除',
+    danger: true,
+    onConfirm: () => {
+      const nextList = markers.filter((m) => Number(m.id) !== Number(marker.id));
+      if (!commit(nextList)) {
+        showStatus('删除失败，请重试', true);
+        return;
+      }
+      renderMarkers();
+      showStatus(`草稿已删除，当前待提交 ${pendingCount()} 项`);
+    },
   });
-  actions.append(cancelBtn, deleteBtn);
-  wrap.appendChild(actions);
-  openSheet(wrap);
 }
 
 function openConfirmSheet({ title, message, confirmText = '确定', danger = false, onConfirm }) {
@@ -894,7 +1295,7 @@ function applyMode(nextMode) {
   updateModeUi();
   closeSheet();
   renderMarkers();
-  showStatus(mode === 'contributor' ? '已切换到添加者模式：可添加标记、管理自己的草稿' : '已切换到使用者模式（只读）');
+  showStatus(mode === 'contributor' ? '已切换到添加者模式：可添加标记、提交修改/删除建议' : '已切换到使用者模式（只读）');
 }
 
 function requestModeChange(nextMode) {
@@ -902,7 +1303,7 @@ function requestModeChange(nextMode) {
   if (nextMode === 'contributor') {
     openConfirmSheet({
       title: '切换到添加者模式',
-      message: '添加者模式可以在地图上添加标记、编辑和删除自己的未提交草稿；管理员已发布的标记为只读，可提交修改建议。确定切换吗？',
+      message: '添加者模式可以添加标记、对已发布标记提交修改或删除建议；所有改动需提交给管理员同意后才会发布。确定切换吗？',
       confirmText: '切换为添加者',
       onConfirm: () => applyMode('contributor'),
     });
@@ -911,40 +1312,136 @@ function requestModeChange(nextMode) {
   }
 }
 
-/* ---------- 导出提交 ---------- */
+/* ---------- 提交到 GitHub / 导出兜底 ---------- */
 
-function formatStamp(date) {
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+function ghHeaders(config, withBody) {
+  const headers = {
+    Authorization: `Bearer ${config.token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (withBody) headers['Content-Type'] = 'application/json';
+  return headers;
 }
 
-function buildSubmissionMarkers() {
-  return markers.map((marker) => {
-    const base = {
-      id: Number(marker.id),
-      name: marker.name,
-      note: marker.note || '',
-      category: marker.category,
-      author: marker.author || '',
-      area: marker.area || '',
-      lng: marker.lng,
-      lat: marker.lat,
-      createdAt: marker.createdAt,
+async function githubError(response, prefix) {
+  let detail = '';
+  try {
+    const data = await response.json();
+    if (data && data.message) detail = data.message;
+  } catch {
+    detail = '';
+  }
+  if (response.status === 401 || response.status === 403) {
+    return new Error(`${prefix}：GitHub 令牌无效或无权限`);
+  }
+  if (response.status === 404) return new Error(`${prefix}：仓库/分支路径不存在`);
+  return new Error(detail ? `${prefix}：${detail}` : `${prefix}：HTTP ${response.status}`);
+}
+
+function safeFileAuthor(author) {
+  return (author || '匿名').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20) || '匿名';
+}
+
+function setSubmitBusy(busy) {
+  submitting = busy;
+  for (const id of ['submit-github-btn', 'export-fallback-btn']) {
+    const btn = document.getElementById(id);
+    if (btn) btn.disabled = busy || pendingCount() === 0;
+  }
+  const githubBtn = document.getElementById('submit-github-btn');
+  if (githubBtn) githubBtn.textContent = busy ? '正在提交…' : '提交到 GitHub';
+}
+
+async function submitToGitHub() {
+  if (submitting) return;
+  if (mode !== 'contributor') {
+    showStatus('请先切换到添加者模式', true);
+    return;
+  }
+  const built = buildSubmissionPayload();
+  if (!built) {
+    showStatus('没有待提交的改动', true);
+    return;
+  }
+  const config = githubConfig;
+  if (!config || typeof config.token !== 'string' || !config.token) {
+    showStatus('未配置 GitHub 上传令牌，请改用「导出文件（备用）」发给管理员', true);
+    return;
+  }
+
+  const fileName = `${safeFileAuthor(built.author)}-${built.deviceId}.json`;
+  const apiUrl = `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/submissions/${encodeURIComponent(fileName)}`;
+  const json = JSON.stringify(built.payload, null, 2) + '\n';
+  const content = bytesToBase64(json);
+
+  setSubmitBusy(true);
+  showStatus(`正在提交 ${built.items.length} 项改动到 GitHub…`);
+  try {
+    let sha = null;
+    const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(config.branch)}`, {
+      headers: ghHeaders(config, false),
+      cache: 'no-store',
+    });
+    if (getRes.ok) {
+      const info = await getRes.json().catch(() => null);
+      sha = info && info.sha ? info.sha : null;
+    } else if (getRes.status !== 404) {
+      throw await githubError(getRes, '读取已有提交失败');
+    }
+
+    const putOnce = async (currentSha) => {
+      const body = {
+        message: `submit: ${built.author} 的标记提交（${built.items.length} 项）`,
+        content,
+        branch: config.branch,
+      };
+      if (currentSha) body.sha = currentSha;
+      return fetch(apiUrl, { method: 'PUT', headers: ghHeaders(config, true), body: JSON.stringify(body) });
     };
-    const edit = pendingEdits[String(marker.id)];
-    return edit ? { ...base, ...edit } : base;
-  });
+
+    let putRes = await putOnce(sha);
+    if (putRes.status === 409 || putRes.status === 422) {
+      const retryGet = await fetch(`${apiUrl}?ref=${encodeURIComponent(config.branch)}`, {
+        headers: ghHeaders(config, false),
+        cache: 'no-store',
+      });
+      sha = retryGet.ok ? (await retryGet.json().catch(() => ({}))).sha || null : null;
+      putRes = await putOnce(sha);
+    }
+    if (!putRes.ok) throw await githubError(putRes, '提交到 GitHub 失败');
+
+    saveLastSubmission({
+      submissionId: built.payload.submissionId,
+      submittedAt: built.payload.createdAt,
+      fileName: `submissions/${fileName}`,
+      itemCount: built.items.length,
+      signature: hashString(JSON.stringify(built.items)),
+    });
+    closeSheet();
+    showStatus(`已提交到 GitHub（${built.items.length} 项改动），等待管理员同意；同步最新内容后会自动更新`);
+    renderMarkers();
+  } catch (err) {
+    const msg = err && err.message ? err.message : '提交到 GitHub 失败';
+    showStatus(`${msg}。可改用「导出文件（备用）」发给管理员`, true);
+  } finally {
+    setSubmitBusy(false);
+  }
 }
 
 function exportSubmission() {
+  if (submitting) return;
   if (mode !== 'contributor') {
-    showStatus('请先切换到添加者模式再提交', true);
+    showStatus('请先切换到添加者模式', true);
     return;
   }
-  const author = loadAuthor() || '匿名';
-  const safeAuthor = author.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20) || '匿名';
-  const fileName = `提交-${safeAuthor}-${formatStamp(new Date())}.json`;
-  const json = JSON.stringify(buildSubmissionMarkers(), null, 2) + '\n';
+  const built = buildSubmissionPayload();
+  if (!built) {
+    showStatus('没有待提交的改动', true);
+    return;
+  }
+  const fileName = `提交-${safeFileAuthor(built.author)}-${formatStamp(built.now)}.json`;
+  const json = JSON.stringify(built.payload, null, 2) + '\n';
 
   if (bridge) {
     let message = '';
@@ -953,6 +1450,7 @@ function exportSubmission() {
     } catch {
       message = '';
     }
+    closeSheet();
     if (message) showStatus(message);
     else showStatus(`已生成提交文件：${fileName}，请在微信/QQ 中通过「文件」发送给管理员`);
     return;
@@ -964,6 +1462,7 @@ function exportSubmission() {
   link.download = fileName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  closeSheet();
   showStatus(`已导出提交文件：${fileName}`);
 }
 
@@ -1011,7 +1510,7 @@ function mergeRemote(localList, remoteList, baseList) {
 
   for (const remoteMarker of remoteList) {
     const id = Number(remoteMarker.id);
-    let index = result.findIndex((m) => Number(m.id) === id);
+    const index = result.findIndex((m) => Number(m.id) === id);
     if (index === -1) {
       const draftIndex = result.findIndex((m) => m.localOnly === true && sameFields(m, remoteMarker));
       if (draftIndex !== -1) {
@@ -1154,29 +1653,35 @@ async function syncFromRemote() {
     const base = loadSyncBase();
     const merge = mergeRemote(markers, remoteMarkers, base);
 
-    let clearedSuggestions = 0;
-    for (const key of Object.keys(pendingEdits)) {
+    let clearedUpdates = 0;
+    let clearedDeletes = 0;
+    for (const key of Object.keys(pendingChanges)) {
+      const change = pendingChanges[key] || {};
       const remoteMarker = remoteMarkers.find((m) => String(m.id) === key);
-      if (!remoteMarker) {
-        if (!merge.markers.some((m) => String(m.id) === key)) {
-          delete pendingEdits[key];
-          clearedSuggestions++;
+      if (change.action === 'delete') {
+        if (!remoteMarker) {
+          delete pendingChanges[key];
+          clearedDeletes++;
         }
         continue;
       }
-      if (suggestionMatches(pendingEdits[key], remoteMarker)) {
-        delete pendingEdits[key];
-        clearedSuggestions++;
+      if (!remoteMarker) {
+        delete pendingChanges[key];
+        clearedUpdates++;
+      } else if (suggestionMatches(change, remoteMarker)) {
+        delete pendingChanges[key];
+        clearedUpdates++;
       }
     }
-    savePendingEdits();
+    savePendingChanges();
 
     const summary = [];
     if (merge.added) summary.push(`新增 ${merge.added}`);
     if (merge.updated) summary.push(`更新 ${merge.updated}`);
     if (merge.removed) summary.push(`删除 ${merge.removed}`);
     if (merge.approved) summary.push(`本地草稿通过审核 ${merge.approved}`);
-    if (clearedSuggestions) summary.push(`修改建议已通过 ${clearedSuggestions}`);
+    if (clearedUpdates) summary.push(`修改建议已通过 ${clearedUpdates}`);
+    if (clearedDeletes) summary.push(`删除建议已通过 ${clearedDeletes}`);
 
     if (!summary.length) {
       saveSyncBase(remoteMarkers);
@@ -1204,12 +1709,13 @@ async function syncFromRemote() {
 
 /* ---------- 初始化 ---------- */
 
-function bindPanelEvents() {
+function bindEvents() {
   document.getElementById('panel-toggle').addEventListener('click', () => setPanelOpen(!panelOpen));
   document.getElementById('mode-viewer').addEventListener('click', () => requestModeChange('viewer'));
   document.getElementById('mode-contributor').addEventListener('click', () => requestModeChange('contributor'));
   document.getElementById('sync-btn').addEventListener('click', syncFromRemote);
-  document.getElementById('export-btn').addEventListener('click', exportSubmission);
+  document.getElementById('pending-btn').addEventListener('click', openPendingSheet);
+
   const overlay = document.getElementById('sheet-overlay');
   overlay.addEventListener('pointerdown', (event) => {
     if (event.target === overlay) closeSheet();
@@ -1250,17 +1756,17 @@ window.__handleBack = () => {
 
 async function init() {
   loadMarkers();
-  loadPendingEdits();
+  loadPendingChanges();
   loadMode();
 
   let cleaned = false;
-  for (const key of Object.keys(pendingEdits)) {
-    if (!markers.some((m) => String(m.id) === key)) {
-      delete pendingEdits[key];
+  for (const key of Object.keys(pendingChanges)) {
+    if (!markers.some((m) => String(m.id) === key && !m.localOnly)) {
+      delete pendingChanges[key];
       cleaned = true;
     }
   }
-  if (cleaned) savePendingEdits();
+  if (cleaned) savePendingChanges();
 
   let storedPanel = null;
   try {
@@ -1274,7 +1780,7 @@ async function init() {
   const toggleText = document.getElementById('panel-toggle-text');
   if (toggleText) toggleText.textContent = panelOpen ? '收起' : '展开';
 
-  bindPanelEvents();
+  bindEvents();
   updateModeUi();
   await initMapBackend();
   mapBackend.onMapClick((geo) => {

@@ -26,6 +26,17 @@ body {
   font-size: 20px;
 }
 
+.topbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.card-actions {
+  gap: 8px;
+}
+
 .subtitle {
   margin: 0;
   font-size: 13px;

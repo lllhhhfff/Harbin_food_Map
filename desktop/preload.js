@@ -2,8 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('adminAPI', {
   getState: () => ipcRenderer.invoke('admin:state'),
-  approve: (items) => ipcRenderer.invoke('admin:approve', items),
-  upload: (keys) => ipcRenderer.invoke('admin:upload', keys),
+  refreshRepo: () => ipcRenderer.invoke('admin:refreshRepo'),
+  resolveSubmission: (payload) => ipcRenderer.invoke('admin:resolveSubmission', payload),
   openInbox: () => ipcRenderer.invoke('admin:openInbox'),
   importFile: () => ipcRenderer.invoke('admin:importFile'),
   chooseRepo: () => ipcRenderer.invoke('admin:chooseRepo'),

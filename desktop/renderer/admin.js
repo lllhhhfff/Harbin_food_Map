@@ -2,13 +2,10 @@ const CATEGORY_LABEL = { food: '美食', fun: '好玩' };
 const TYPE_LABEL = { add: '新增', update: '修改', delete: '删除' };
 
 const messageEl = document.getElementById('message');
-const inboxList = document.getElementById('inbox-list');
-const ownList = document.getElementById('own-list');
-const uploadBar = document.getElementById('upload-bar');
-const uploadBtn = document.getElementById('btn-upload');
-const uploadResult = document.getElementById('upload-result');
-const uploadResultText = document.getElementById('upload-result-text');
-const uploadLog = document.getElementById('upload-log');
+const submissionList = document.getElementById('submission-list');
+const resultCard = document.getElementById('result-card');
+const resultText = document.getElementById('result-text');
+const resultLog = document.getElementById('result-log');
 
 let state = null;
 
@@ -23,6 +20,13 @@ function categoryLabel(value) {
   return CATEGORY_LABEL[value] ?? String(value ?? '');
 }
 
+function formatTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso || '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function showMessage(text, type = 'success') {
   messageEl.hidden = false;
   messageEl.className = `message message-${type}`;
@@ -31,6 +35,14 @@ function showMessage(text, type = 'success') {
 
 function clearMessage() {
   messageEl.hidden = true;
+}
+
+function showResult(text, log, isError = false) {
+  resultCard.hidden = false;
+  resultText.textContent = text;
+  resultText.style.color = isError ? '#c92a2a' : '#343a40';
+  resultLog.hidden = !log;
+  resultLog.textContent = log || '';
 }
 
 function renderMarkerDetails(marker) {
@@ -53,13 +65,12 @@ function renderMarkerDetails(marker) {
   return wrap;
 }
 
-function renderChangeItem(item, checked) {
+function renderChangeItem(item) {
   const li = el('li', 'change-item');
-
   const label = el('label', 'change-main');
   const checkbox = document.createElement('input');
   checkbox.type = 'checkbox';
-  checkbox.checked = checked;
+  checkbox.checked = true;
   checkbox.dataset.key = item.key;
   label.append(checkbox, el('span', `badge badge-${item.type}`, TYPE_LABEL[item.type]), el('span', 'change-title', item.marker.name));
   li.appendChild(label);
@@ -77,7 +88,7 @@ function renderChangeItem(item, checked) {
       body.appendChild(row);
     }
   } else if (item.type === 'delete') {
-    body.appendChild(el('div', 'muted', '将从已发布数据中删除：'));
+    body.appendChild(el('div', 'muted', '同意后将从已发布数据中删除该标记：'));
     body.appendChild(renderMarkerDetails(item.marker));
   } else {
     body.appendChild(renderMarkerDetails(item.marker));
@@ -95,25 +106,54 @@ function renderHeader() {
     : '—';
 }
 
-function renderInbox() {
-  inboxList.textContent = '';
-  document.getElementById('inbox-path').textContent = `收件箱：${state.inboxDir}`;
+async function resolveSubmission(sub, action, keys, buttons) {
+  clearMessage();
+  const originalTexts = buttons.map((b) => b.textContent);
+  for (const b of buttons) b.disabled = true;
+  const clicked = action === 'approve' ? buttons[0] : buttons[1];
+  if (clicked) clicked.textContent = '处理中…';
+  try {
+    const res = await window.adminAPI.resolveSubmission({ file: sub.file, location: sub.location, action, keys });
+    if (!res.ok) {
+      showMessage(res.error || '处理失败', 'error');
+      showResult(res.error || '处理失败', res.log || '', true);
+    } else {
+      const remainText = res.remaining > 0 ? `该提交还剩 ${res.remaining} 项待处理` : '该提交已全部处理';
+      if (action === 'approve') {
+        const skippedText = res.skipped ? `，跳过 ${res.skipped} 项重复/无效` : '';
+        const publishedText = res.published ? '，已提交并推送到 GitHub' : '（数据无变化）';
+        const text = `已同意 ${res.applied} 项${skippedText}，${remainText}${publishedText}。`;
+        showMessage(text, 'success');
+        showResult(text, res.log || '');
+      } else {
+        const text = `已忽略 ${res.ignored} 项，${remainText}${res.published ? '，已提交并推送到 GitHub' : '。'}`;
+        showMessage(text, 'success');
+        showResult(text, res.log || '');
+      }
+    }
+  } catch (err) {
+    showMessage(`处理失败：${err.message}`, 'error');
+    showResult(`处理失败：${err.message}`, '', true);
+  }
+  await refresh();
+}
 
-  const processedHint = document.getElementById('processed-hint');
-  if (state.processedSubmissions > 0) {
-    processedHint.hidden = false;
-    processedHint.textContent = `另有 ${state.processedSubmissions} 个提交与本地数据一致（已处理），无需审核。`;
+function renderSubmissions() {
+  submissionList.textContent = '';
+  const repoWarning = document.getElementById('repo-warning');
+  const pathEl = document.getElementById('submissions-path');
+  if (!state.repoRoot) {
+    repoWarning.hidden = false;
+    repoWarning.textContent = '未找到 GitHub 项目目录（需包含 .git 和 desktop 文件夹）。请点击右上角「选择项目目录…」指定项目根目录（例如 F:\\HarbinMap），才能刷新/发布到 GitHub。';
+    pathEl.textContent = '';
   } else {
-    processedHint.hidden = true;
+    repoWarning.hidden = true;
+    pathEl.textContent = `GitHub 提交目录：${state.submissionsDir}　|　收件箱：${state.inboxDir}`;
   }
 
   if (!state.submissions.length) {
-    inboxList.appendChild(
-      el(
-        'p',
-        'empty',
-        '收件箱里没有待审核的提交。把别人发回来的 markers.json 放进收件箱文件夹，或点击右上角「导入提交文件…」。'
-      )
+    submissionList.appendChild(
+      el('p', 'empty', '暂无待审建议。用户可以打开手机 App 提交建议后，点击右上角「刷新 GitHub 提交」；也可以把微信收到的提交文件放入收件箱或点「导入提交文件…」。')
     );
     return;
   }
@@ -122,97 +162,62 @@ function renderInbox() {
     const card = el('div', 'card');
     const head = el('div', 'card-head');
     head.appendChild(el('h3', 'card-title', sub.file));
+    head.appendChild(el('span', 'card-count', sub.location === 'github' ? '来自 GitHub' : '收件箱导入'));
 
     if (sub.error) {
       card.appendChild(head);
       card.appendChild(el('p', 'muted', `无法读取：${sub.error}`));
-      inboxList.appendChild(card);
+      submissionList.appendChild(card);
       continue;
     }
 
-    head.appendChild(el('span', 'card-count', `${sub.items.length} 项待审`));
+    if (sub.meta) {
+      const parts = [];
+      if (sub.meta.author) parts.push(`提交人：${sub.meta.author}`);
+      if (sub.meta.createdAt) parts.push(`时间：${formatTime(sub.meta.createdAt)}`);
+      parts.push(`待审 ${sub.items.length} 项`);
+      head.appendChild(el('span', 'card-note', parts.join(' · ')));
+    } else {
+      head.appendChild(el('span', 'card-note', `旧格式提交 · 待审 ${sub.items.length} 项`));
+    }
     const notes = [];
     if (sub.missingLocal > 0) notes.push(`提交中缺少 ${sub.missingLocal} 个本地标记（可能是旧副本，不视为删除）`);
-    if (sub.invalidCount > 0) notes.push(`已忽略 ${sub.invalidCount} 条无效记录`);
+    if (sub.invalidCount > 0) notes.push(`已忽略 ${sub.invalidCount} 条无效/已处理项`);
     if (notes.length) head.appendChild(el('span', 'card-note', notes.join('；')));
     card.appendChild(head);
 
     const list = el('ul', 'change-list');
-    for (const item of sub.items) list.appendChild(renderChangeItem(item, true));
+    for (const item of sub.items) list.appendChild(renderChangeItem(item));
     card.appendChild(list);
 
     const actions = el('div', 'card-actions');
-    const approveBtn = el('button', 'btn btn-primary', '批准选中项');
+    const approveBtn = el('button', 'btn btn-primary', '同意选中项');
     approveBtn.type = 'button';
-    approveBtn.addEventListener('click', async () => {
-      const checkedKeys = new Set(
-        [...card.querySelectorAll('input[data-key]:checked')].map((input) => input.dataset.key)
-      );
-      const items = sub.items
-        .filter((item) => checkedKeys.has(item.key))
-        .map((item) => ({ type: item.type, marker: item.marker }));
-      if (!items.length) {
-        showMessage('请先勾选要批准的改动', 'error');
+    const ignoreBtn = el('button', 'btn btn-light', '忽略选中项');
+    ignoreBtn.type = 'button';
+    const collectKeys = () =>
+      new Set([...card.querySelectorAll('input[data-key]:checked')].map((input) => input.dataset.key));
+
+    approveBtn.addEventListener('click', () => {
+      const keys = [...collectKeys()];
+      if (!keys.length) {
+        showMessage('请先勾选要同意的改动', 'error');
         return;
       }
-      clearMessage();
-      approveBtn.disabled = true;
-      approveBtn.textContent = '批准中…';
-      try {
-        const res = await window.adminAPI.approve(items);
-        if (!res.ok) {
-          showMessage(res.error || '批准失败', 'error');
-          approveBtn.disabled = false;
-          approveBtn.textContent = '批准选中项';
-          return;
-        }
-        const skippedText = res.skipped ? `（跳过 ${res.skipped} 项重复或无效改动）` : '';
-        showMessage(`已批准 ${res.applied} 项${skippedText}，已合并到本地数据。`, 'success');
-      } catch (err) {
-        showMessage(`批准失败：${err.message}`, 'error');
-        approveBtn.disabled = false;
-        approveBtn.textContent = '批准选中项';
-        return;
-      }
-      await refresh();
+      resolveSubmission(sub, 'approve', keys, [approveBtn, ignoreBtn]);
     });
-    actions.appendChild(approveBtn);
+    ignoreBtn.addEventListener('click', () => {
+      const keys = [...collectKeys()];
+      if (!keys.length) {
+        showMessage('请先勾选要忽略的改动', 'error');
+        return;
+      }
+      resolveSubmission(sub, 'ignore', keys, [approveBtn, ignoreBtn]);
+    });
+    actions.append(approveBtn, ignoreBtn);
     card.appendChild(actions);
-
-    inboxList.appendChild(card);
+    submissionList.appendChild(card);
   }
-}
-
-function renderOwn() {
-  ownList.textContent = '';
-  const repoWarning = document.getElementById('repo-warning');
-  const sharedPathEl = document.getElementById('shared-path');
-
-  if (!state.repoRoot) {
-    repoWarning.hidden = false;
-    repoWarning.textContent =
-      '未找到 GitHub 项目目录（需包含 .git 和 desktop 文件夹）。请点击右上角「选择项目目录…」指定项目根目录（例如 F:\\HarbinMap），才能上传到 GitHub。';
-    sharedPathEl.textContent = '';
-    uploadBar.hidden = true;
-    return;
-  }
-
-  repoWarning.hidden = true;
-  sharedPathEl.textContent = state.sharedPath
-    ? `已发布文件：${state.sharedPath}${state.sharedExists ? '' : '（尚未创建，首次上传时自动生成）'}`
-    : '';
-
-  if (!state.ownChanges.length) {
-    ownList.appendChild(el('p', 'empty', '本地数据与仓库中已发布的数据一致，没有待上传的改动。'));
-    uploadBar.hidden = true;
-    return;
-  }
-
-  const list = el('ul', 'change-list');
-  for (const change of state.ownChanges) list.appendChild(renderChangeItem(change, true));
-  ownList.appendChild(list);
-  uploadBar.hidden = false;
-  document.getElementById('own-check-all').checked = true;
 }
 
 async function refresh() {
@@ -224,56 +229,38 @@ async function refresh() {
     }
     state = res;
     renderHeader();
-    renderInbox();
-    renderOwn();
+    renderSubmissions();
   } catch (err) {
     showMessage(`读取状态失败：${err.message}`, 'error');
   }
 }
 
-async function handleUpload() {
-  const keys = [...ownList.querySelectorAll('input[data-key]:checked')].map((input) => input.dataset.key);
-  if (!keys.length) {
-    showMessage('请先勾选要上传的改动', 'error');
-    return;
-  }
-
-  clearMessage();
-  uploadBtn.disabled = true;
-  uploadBtn.textContent = '正在上传到 GitHub…';
-  let res;
-  try {
-    res = await window.adminAPI.upload(keys);
-  } catch (err) {
-    res = { ok: false, error: `上传失败：${err.message}` };
-  }
-  uploadBtn.disabled = false;
-  uploadBtn.textContent = '批准并上传到 GitHub';
-
-  uploadResult.hidden = false;
-  if (res.ok) {
-    if (res.pushed) {
-      const summary = `新增 ${res.added}，修改 ${res.updated}，删除 ${res.deleted}`;
-      showMessage(`上传成功：已批准并推送到 GitHub（${summary}）。`, 'success');
-      uploadResultText.textContent = `已推送到 GitHub：${summary}`;
-    } else {
-      showMessage('没有需要提交的变化。', 'success');
-      uploadResultText.textContent = '没有需要提交的变化。';
-    }
-  } else {
-    showMessage(res.error || '上传失败', 'error');
-    uploadResultText.textContent = res.error || '上传失败';
-  }
-  uploadLog.hidden = !res.log;
-  uploadLog.textContent = res.log || '';
-  uploadResult.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-
-  await refresh();
-}
-
 document.getElementById('btn-refresh').addEventListener('click', () => {
   clearMessage();
   refresh();
+});
+
+document.getElementById('btn-refresh-github').addEventListener('click', async () => {
+  clearMessage();
+  const btn = document.getElementById('btn-refresh-github');
+  btn.disabled = true;
+  btn.textContent = '正在刷新…';
+  try {
+    const res = await window.adminAPI.refreshRepo();
+    if (!res.ok) {
+      showMessage(res.error || '刷新失败', 'error');
+      showResult(res.error || '刷新失败', res.log || '', true);
+    } else {
+      const summary = res.log && res.log !== '已是最新' ? res.log : '已是最新';
+      showMessage('已从 GitHub 刷新提交列表。', 'success');
+      showResult('已从 GitHub 刷新提交列表', summary, false);
+    }
+  } catch (err) {
+    showMessage(`刷新失败：${err.message}`, 'error');
+  }
+  btn.disabled = false;
+  btn.textContent = '刷新 GitHub 提交';
+  await refresh();
 });
 
 document.getElementById('btn-import').addEventListener('click', async () => {
@@ -296,13 +283,5 @@ document.getElementById('btn-choose-repo').addEventListener('click', async () =>
   else if (!res.canceled) showMessage('已更新项目目录。', 'success');
   await refresh();
 });
-
-document.getElementById('own-check-all').addEventListener('change', (event) => {
-  for (const input of ownList.querySelectorAll('input[data-key]')) {
-    input.checked = event.target.checked;
-  }
-});
-
-uploadBtn.addEventListener('click', handleUpload);
 
 refresh();

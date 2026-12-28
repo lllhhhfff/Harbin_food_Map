@@ -22,6 +22,25 @@ function loadAmapConfig() {
   return null;
 }
 
+function loadGithubConfig() {
+  const configFile = path.join(MOBILE_DIR, 'github.config.json');
+  try {
+    const parsed = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    if (
+      parsed &&
+      typeof parsed.owner === 'string' && parsed.owner &&
+      typeof parsed.repo === 'string' && parsed.repo &&
+      typeof parsed.branch === 'string' && parsed.branch &&
+      typeof parsed.token === 'string' && parsed.token
+    ) {
+      return { owner: parsed.owner, repo: parsed.repo, branch: parsed.branch, token: parsed.token };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function prepare() {
   const mapSource = path.join(ROOT_DIR, 'desktop', 'assets', 'harbin-map.jpg');
   const metaSource = path.join(ROOT_DIR, 'desktop', 'assets', 'map-meta.json');
@@ -54,12 +73,18 @@ export function prepare() {
     : 'window.__AMAP_CONFIG__ = null;\n';
   fs.writeFileSync(path.join(ASSETS_DIR, 'amap-config.js'), configJs, 'utf8');
 
+  const githubConfig = loadGithubConfig();
+  const githubConfigJs = githubConfig
+    ? `window.__GITHUB_CONFIG__ = ${JSON.stringify(githubConfig)};\n`
+    : 'window.__GITHUB_CONFIG__ = null;\n';
+  fs.writeFileSync(path.join(ASSETS_DIR, 'github-config.js'), githubConfigJs, 'utf8');
+
   fs.rmSync(ANDROID_WWW_DIR, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(ANDROID_WWW_DIR), { recursive: true });
   fs.cpSync(WWW_DIR, ANDROID_WWW_DIR, { recursive: true });
 
   console.log(
-    `手机端资源已准备：地图图片、初始标记 ${seed.length} 个、高德配置${amapConfig ? '已注入' : '未配置（将使用离线底图）'}，已同步到 Android assets`
+    `手机端资源已准备：地图图片、初始标记 ${seed.length} 个、高德配置${amapConfig ? '已注入' : '未配置（将使用离线底图）'}、GitHub 提交配置${githubConfig ? '已注入' : '未配置（仅可导出文件）'}，已同步到 Android assets`
   );
 }
 

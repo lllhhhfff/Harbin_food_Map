@@ -32,6 +32,15 @@ function readRemoteShared() {
   return JSON.parse(git(REMOTE_DIR, ['show', 'main:shared/markers.json']));
 }
 
+function remoteHasFile(file) {
+  try {
+    git(REMOTE_DIR, ['cat-file', '-e', `main:${file}`]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function cleanup() {
   try { fs.rmSync(TMP_ROOT, { recursive: true, force: true }); } catch {}
   try { fs.rmSync(DATA_DIR, { recursive: true, force: true }); } catch {}
@@ -62,127 +71,194 @@ function setupFixtures() {
   git(WORK_DIR, ['config', 'user.email', 'smoke@example.com']);
   git(WORK_DIR, ['remote', 'add', 'origin', REMOTE_DIR]);
 
-  const m = (id, name, category, note, author, x, y) => ({
-    id, name, note, category, author, x, y, createdAt: '2026-12-01T00:00:00.000Z',
+  const m = (id, name, category, note, author, area, lng, lat) => ({
+    id, name, note, category, author, area, lng, lat, createdAt: '2026-12-01T00:00:00.000Z',
   });
 
   const shared = [
-    m(1, '老张烧烤', 'food', '原备注', '张三', 1000, 1000),
-    m(2, '中央大街', 'fun', '', '张三', 2000, 2000),
-    m(3, '仅已发布的旧标记', 'food', '旧数据', '张三', 3000, 3000),
-  ];
-  const local = [
-    m(1, '老张烧烤', 'food', '本地新备注', '张三', 1000, 1000),
-    m(2, '中央大街', 'fun', '', '张三', 2000, 2000),
-    m(4, '本地新标记', 'fun', '本地添加', '管理员', 4000, 4000),
+    m(1, '老张烧烤', 'food', '原备注', '张三', '道外区', 126.68, 45.79),
+    m(2, '中央大街', 'fun', '', '张三', '道里区', 126.62, 45.77),
+    m(3, '仅已发布的旧标记', 'food', '旧数据', '张三', '南岗区', 126.65, 45.75),
   ];
 
   fs.mkdirSync(path.join(WORK_DIR, 'shared'), { recursive: true });
+  fs.mkdirSync(path.join(WORK_DIR, 'submissions'), { recursive: true });
   fs.mkdirSync(path.join(WORK_DIR, 'desktop'), { recursive: true });
   fs.writeFileSync(path.join(WORK_DIR, 'shared', 'markers.json'), JSON.stringify(shared, null, 2) + '\n', 'utf8');
-  git(WORK_DIR, ['add', 'shared/markers.json']);
-  git(WORK_DIR, ['commit', '-m', 'init shared data']);
+
+  const v2 = {
+    format: 'harbin-food-map-submission',
+    version: 2,
+    submissionId: 'sub-test-1',
+    author: '张三',
+    deviceId: 'dev-1',
+    createdAt: '2026-12-28T10:00:00.000Z',
+    baseVersion: 'abc12345',
+    items: [
+      { action: 'update', id: 1, marker: { id: 1, name: '老张烧烤(改)', note: '新备注', category: 'food', author: '张三', area: '道外区', lng: 126.6801, lat: 45.7901 } },
+      { action: 'add', marker: { name: '张三新店', note: '推荐', category: 'food', author: '张三', area: '道里区', lng: 126.61, lat: 45.76, createdAt: '2026-12-28T10:01:00.000Z' } },
+      { action: 'delete', id: 2, marker: shared[1] },
+    ],
+    markers: [],
+  };
+  fs.writeFileSync(path.join(WORK_DIR, 'submissions', '张三-dev-1.json'), JSON.stringify(v2, null, 2) + '\n', 'utf8');
+
+  const v2ignore = {
+    format: 'harbin-food-map-submission',
+    version: 2,
+    submissionId: 'sub-test-2',
+    author: '李四',
+    deviceId: 'dev-2',
+    createdAt: '2026-12-28T11:00:00.000Z',
+    baseVersion: 'abc12345',
+    items: [
+      { action: 'add', marker: { name: '待忽略标记', note: '', category: 'fun', author: '李四', area: '道里区', lng: 126.60, lat: 45.77, createdAt: '2026-12-28T11:01:00.000Z' } },
+    ],
+    markers: [],
+  };
+  fs.writeFileSync(path.join(WORK_DIR, 'submissions', '李四-dev-2.json'), JSON.stringify(v2ignore, null, 2) + '\n', 'utf8');
+
+  git(WORK_DIR, ['add', 'shared/markers.json', 'submissions']);
+  git(WORK_DIR, ['commit', '-m', 'init shared and submissions']);
   git(WORK_DIR, ['push', '-u', 'origin', 'main']);
 
-  fs.writeFileSync(DATA_FILE, JSON.stringify(local, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(DATA_FILE, JSON.stringify(shared, null, 2) + '\n', 'utf8');
   fs.writeFileSync(CONFIG_FILE, JSON.stringify({ repoPath: WORK_DIR }, null, 2) + '\n', 'utf8');
 
-  // 模拟手机用户导出的提交-小明.json
-  const submission = [
-    { ...local[0], name: '老张烧烤(小明改)', note: '原备注' },
-    { ...local[1], author: '小明' },
-    m(5, '小明推荐红肠', 'food', '好吃', '小明', 5000, 5000),
+  const legacy = [
+    { ...shared[0], note: '旧格式备注' },
+    { id: 11, name: '旧格式新标记', note: '来自旧版', category: 'fun', author: '王小', x: 5000, y: 3000, createdAt: '2026-12-28T09:00:00.000Z' },
   ];
-  fs.writeFileSync(path.join(INBOX_DIR, '提交-小明.json'), JSON.stringify(submission, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(path.join(INBOX_DIR, '一致.json'), JSON.stringify(local, null, 2) + '\n', 'utf8');
-  fs.writeFileSync(path.join(INBOX_DIR, '坏文件.json'), '{"not":"an array"}', 'utf8');
+  fs.writeFileSync(path.join(INBOX_DIR, 'legacy-王小.json'), JSON.stringify(legacy, null, 2) + '\n', 'utf8');
 }
+
+const HELPERS = `
+window.__at = {
+  btnIn(scope, label) {
+    return [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === label) || null;
+  },
+  cardByTitle(title) {
+    return [...document.querySelectorAll('#submission-list .card')].find((c) => c.querySelector('.card-title')?.textContent === title) || null;
+  },
+  cardInfo(title) {
+    const card = this.cardByTitle(title);
+    if (!card) return null;
+    return {
+      keys: [...card.querySelectorAll('input[data-key]')].map((i) => ({ key: i.dataset.key, checked: i.checked })),
+      badges: [...card.querySelectorAll('.change-title')].map((t) => t.textContent),
+      text: card.textContent.replace(/\\s+/g, ' ').trim().slice(0, 600),
+      note: card.querySelector('.card-note')?.textContent || '',
+    };
+  },
+  async clickCard(title, label, uncheckKeys) {
+    const card = this.cardByTitle(title);
+    if (!card) return { ok: false, err: 'card missing' };
+    if (uncheckKeys) {
+      for (const input of card.querySelectorAll('input[data-key]')) {
+        if (uncheckKeys.includes(input.dataset.key)) input.checked = false;
+      }
+    }
+    const btn = this.btnIn(card, label);
+    if (!btn) return { ok: false, err: 'btn missing' };
+    const prevMsg = document.getElementById('message')?.textContent || '';
+    btn.click();
+    for (let i = 0; i < 150; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      const stillCard = this.cardByTitle(title);
+      const nowBtn = stillCard ? this.btnIn(stillCard, label) : null;
+      const msg = document.getElementById('message')?.textContent || '';
+      if (msg !== prevMsg && (!stillCard || (nowBtn && !nowBtn.disabled))) break;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    return {
+      ok: true,
+      message: document.getElementById('message')?.textContent || '',
+      resultText: document.getElementById('result-text')?.textContent || '',
+      log: document.getElementById('result-log')?.textContent || '',
+    };
+  },
+};
+true;
+`;
 
 async function run(win, report) {
   const js = (code) => win.webContents.executeJavaScript(code, true);
+  await js(HELPERS);
 
   report.state1 = await js(`window.adminAPI.getState()`);
-  const sub1 = report.state1.submissions.find((s) => s.file === '提交-小明.json');
-  report.sub1Items = sub1 ? sub1.items.map((i) => i.key) : null;
-  report.sub1Missing = sub1 ? sub1.missingLocal : null;
-  report.sub1UpdateFields = sub1 ? sub1.items.find((i) => i.type === 'update')?.fields.map((f) => f.field) : null;
-  report.state1OwnKeys = report.state1.ownChanges.map((c) => c.key);
-  report.state1Processed = report.state1.processedSubmissions;
-  report.state1Files = report.state1.submissions.map((s) => s.file);
-
   await js(`new Promise((resolve) => {
     const start = Date.now();
     const tick = () => {
-      if ((document.querySelector('#inbox-list .card') && document.querySelector('#own-list input[data-key]')) || Date.now() - start > 4000) resolve(true);
+      if (document.querySelectorAll('#submission-list .card').length >= 3 || Date.now() - start > 4000) resolve(true);
       else setTimeout(tick, 100);
     };
     tick();
   })`);
 
-  report.adminTitle = await js(`document.querySelector('h1')?.textContent ?? null`);
-  report.adminCards = await js(`document.querySelectorAll('#inbox-list .card').length`);
-  report.adminOwnItems = await js(`document.querySelectorAll('#own-list input[data-key]').length`);
+  report.title = await js(`document.querySelector('h1')?.textContent ?? null`);
+  report.cards1 = await js(`[...document.querySelectorAll('#submission-list .card .card-title')].map((t) => t.textContent)`);
+  report.cardZhang1 = await js(`window.__at.cardInfo('张三-dev-1.json')`);
+  report.cardLi = await js(`window.__at.cardInfo('李四-dev-2.json')`);
+  report.cardLegacy = await js(`window.__at.cardInfo('legacy-王小.json')`);
 
-  report.approve1 = await js(`(async () => {
-    const card = [...document.querySelectorAll('#inbox-list .card')].find((c) => c.querySelector('.card-title')?.textContent === '提交-小明.json');
-    if (!card) return { ok: false, err: 'no card' };
-    for (const input of card.querySelectorAll('input[data-key]')) {
-      if (input.dataset.key.startsWith('update:2:')) input.checked = false;
+  // 点击“刷新 GitHub 提交”按钮
+  report.refreshGithub = await js(`(async () => {
+    const btn = document.getElementById('btn-refresh-github');
+    btn.click();
+    for (let i = 0; i < 100; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      const msg = document.getElementById('message')?.textContent || '';
+      if (!btn.disabled && msg.includes('已从 GitHub 刷新提交列表')) break;
     }
-    card.querySelector('.card-actions .btn-primary').click();
-    await new Promise((r) => setTimeout(r, 1200));
-    return { ok: true, message: document.getElementById('message')?.textContent || '' };
+    await new Promise((r) => setTimeout(r, 700));
+    return { message: document.getElementById('message')?.textContent || '', log: document.getElementById('result-log')?.textContent || '' };
   })()`);
-  report.localAfterApprove1 = readLocal();
-  report.state2 = await js(`window.adminAPI.getState()`);
-  const sub2 = report.state2.submissions.find((s) => s.file === '提交-小明.json');
-  report.sub2ItemKeys = sub2 ? sub2.items.map((i) => i.key) : [];
 
-  report.approve2 = await js(`(async () => {
-    const card = [...document.querySelectorAll('#inbox-list .card')].find((c) => c.querySelector('.card-title')?.textContent === '提交-小明.json');
-    if (!card) return { ok: false, err: 'no card' };
-    card.querySelector('.card-actions .btn-primary').click();
-    await new Promise((r) => setTimeout(r, 1200));
-    return { ok: true, message: document.getElementById('message')?.textContent || '' };
-  })()`);
-  report.localAfterApprove2 = readLocal();
-  report.state3Files = (await js(`window.adminAPI.getState()`)).submissions.map((s) => s.file);
+  // 张三提交：取消勾选 update:1:0，只同意 add 和 delete
+  report.approvePartial = await js(`window.__at.clickCard('张三-dev-1.json', '同意选中项', ['update:1:0'])`);
+  report.afterPartial = {
+    local: readLocal(),
+    shared: readWorkShared(),
+    remoteShared: readRemoteShared(),
+    remoteSubmission: JSON.parse(git(REMOTE_DIR, ['show', 'main:submissions/张三-dev-1.json'])),
+    log: git(WORK_DIR, ['log', '--oneline', '-2']),
+  };
+  report.cardZhang2 = await js(`window.__at.cardInfo('张三-dev-1.json')`);
 
-  report.upload1 = await js(`(async () => {
-    const del = document.querySelector('#own-list input[data-key="delete:3"]');
-    if (!del) return { ok: false, err: 'no delete checkbox' };
-    del.checked = false;
-    document.getElementById('btn-upload').click();
-    const start = Date.now();
-    while (document.getElementById('btn-upload').disabled && Date.now() - start < 8000) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return {
-      ok: true,
-      message: document.getElementById('message')?.textContent || '',
-      resultText: document.getElementById('upload-result-text')?.textContent || '',
-      log: document.getElementById('upload-log')?.textContent || '',
-    };
-  })()`);
-  report.workSharedAfter1 = readWorkShared();
-  report.remoteSharedAfter1 = readRemoteShared();
-  report.state4OwnKeys = (await js(`window.adminAPI.getState()`)).ownChanges.map((c) => c.key);
+  // 同意剩余 update:1:0
+  report.approveRest = await js(`window.__at.clickCard('张三-dev-1.json', '同意选中项')`);
+  report.afterRest = {
+    local: readLocal(),
+    shared: readWorkShared(),
+    remoteShared: readRemoteShared(),
+    submissionGoneRemote: !remoteHasFile('submissions/张三-dev-1.json'),
+    submissionGoneLocal: !fs.existsSync(path.join(WORK_DIR, 'submissions', '张三-dev-1.json')),
+    log: git(WORK_DIR, ['log', '--oneline', '-3']),
+  };
+  report.cards2 = await js(`[...document.querySelectorAll('#submission-list .card .card-title')].map((t) => t.textContent)`);
 
-  report.upload2 = await js(`(async () => {
-    const del = document.querySelector('#own-list input[data-key="delete:3"]');
-    if (!del) return { ok: false, err: 'no delete checkbox after first upload' };
-    del.checked = true;
-    document.getElementById('btn-upload').click();
-    const start = Date.now();
-    while (document.getElementById('btn-upload').disabled && Date.now() - start < 8000) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    return { ok: true, message: document.getElementById('message')?.textContent || '', log: document.getElementById('upload-log')?.textContent || '' };
-  })()`);
-  report.remoteSharedAfter2 = readRemoteShared();
-  report.state5OwnKeys = (await js(`window.adminAPI.getState()`)).ownChanges.map((c) => c.key);
-  report.gitLog = git(WORK_DIR, ['log', '--oneline', '-3']);
-  report.remoteGitLog = git(REMOTE_DIR, ['log', '--oneline', 'main', '-3']);
+  // 旧格式收件箱文件：同意全部
+  report.approveLegacy = await js(`window.__at.clickCard('legacy-王小.json', '同意选中项')`);
+  report.afterLegacy = {
+    local: readLocal(),
+    shared: readWorkShared(),
+    remoteShared: readRemoteShared(),
+    legacyGone: !fs.existsSync(path.join(INBOX_DIR, 'legacy-王小.json')),
+    log: git(WORK_DIR, ['log', '--oneline', '-2']),
+  };
+  report.cards3 = await js(`[...document.querySelectorAll('#submission-list .card .card-title')].map((t) => t.textContent)`);
+
+  // 李四提交：忽略
+  report.ignoreLi = await js(`window.__at.clickCard('李四-dev-2.json', '忽略选中项')`);
+  report.afterIgnore = {
+    local: readLocal(),
+    shared: readWorkShared(),
+    remoteShared: readRemoteShared(),
+    submissionGoneRemote: !remoteHasFile('submissions/李四-dev-2.json'),
+    log: git(WORK_DIR, ['log', '--oneline', '-2']),
+  };
+  report.cards4 = await js(`[...document.querySelectorAll('#submission-list .card .card-title')].map((t) => t.textContent)`);
+  report.emptyText = await js(`document.querySelector('#submission-list .empty')?.textContent ?? null`);
   report.consoleLogs = CONSOLE_LOGS;
 }
 
@@ -193,11 +269,8 @@ async function main() {
     windows.push(win);
     win.webContents.on('console-message', (...args) => {
       const first = args[0];
-      if (first && typeof first === 'object' && 'message' in first) {
-        CONSOLE_LOGS.push({ level: first.level, message: first.message });
-      } else {
-        CONSOLE_LOGS.push({ level: args[1], message: args[2] });
-      }
+      if (first && typeof first === 'object' && 'message' in first) CONSOLE_LOGS.push({ level: first.level, message: first.message });
+      else CONSOLE_LOGS.push({ level: args[1], message: args[2] });
     });
   });
 
@@ -206,63 +279,74 @@ async function main() {
   while (!windows[0] && Date.now() - start < 5000) await sleep(100);
   const win = windows[0];
   if (!win) throw new Error('admin window did not open');
-  if (win.webContents.isLoading()) {
-    await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
-  }
-  await sleep(500);
+  if (win.webContents.isLoading()) await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
+  await sleep(600);
 
   const report = {};
   await run(win, report);
   await sleep(200);
 
   const byId = (arr, id) => arr.find((x) => Number(x.id) === id);
-  const remoteAfter1 = report.remoteSharedAfter1;
-  const remoteAfter2 = report.remoteSharedAfter2;
-
+  const partialSub = report.afterPartial?.remoteSubmission;
+  const loc = report.afterLegacy?.local || [];
+  const legacyNew = loc.find((m) => m.name === '旧格式新标记');
   const ok =
+    report.title === '哈尔滨美食地图 · 管理端' &&
     report.state1.repoRoot === WORK_DIR &&
-    report.state1Processed === 1 &&
-    report.state1Files.includes('提交-小明.json') && report.state1Files.includes('坏文件.json') &&
-    JSON.stringify(report.sub1Items.slice().sort()) === JSON.stringify(['add:2', 'update:1:0', 'update:2:1']) &&
-    report.sub1Missing === 1 &&
-    Array.isArray(report.sub1UpdateFields) && report.sub1UpdateFields.includes('name') &&
-    JSON.stringify(report.state1OwnKeys) === JSON.stringify(['update:1', 'add:4', 'delete:3']) &&
-    report.adminTitle === '哈尔滨美食地图 · 管理端' &&
-    report.adminCards === 2 && report.adminOwnItems === 3 &&
-    report.approve1.ok === true &&
-    byId(report.localAfterApprove1, 1)?.name === '老张烧烤(小明改)' &&
-    byId(report.localAfterApprove1, 1)?.note === '原备注' &&
-    byId(report.localAfterApprove1, 2)?.author === '张三' &&
-    report.localAfterApprove1.length === 4 &&
-    byId(report.localAfterApprove1, 5)?.name === '小明推荐红肠' &&
-    byId(report.localAfterApprove1, 5)?.author === '小明' &&
-    JSON.stringify(report.sub2ItemKeys) === JSON.stringify(['update:2:1']) &&
-    report.approve2.ok === true &&
-    byId(report.localAfterApprove2, 2)?.author === '小明' &&
-    report.localAfterApprove2.length === 4 &&
-    report.state3Files.includes('提交-小明.json') === false &&
-    report.upload1.ok === true &&
-    report.upload1.log.includes('[git push] ok') &&
-    report.workSharedAfter1.length === 5 &&
-    byId(report.workSharedAfter1, 1)?.name === '老张烧烤(小明改)' &&
-    byId(report.workSharedAfter1, 1)?.note === '原备注' &&
-    byId(report.workSharedAfter1, 2)?.author === '小明' &&
-    byId(report.workSharedAfter1, 3)?.name === '仅已发布的旧标记' &&
-    byId(report.workSharedAfter1, 4)?.name === '本地新标记' &&
-    byId(report.workSharedAfter1, 5)?.name === '小明推荐红肠' &&
-    byId(remoteAfter1, 1)?.name === '老张烧烤(小明改)' &&
-    byId(remoteAfter1, 4)?.name === '本地新标记' &&
-    byId(remoteAfter1, 5)?.name === '小明推荐红肠' &&
-    byId(remoteAfter1, 3)?.name === '仅已发布的旧标记' &&
-    JSON.stringify(report.state4OwnKeys) === JSON.stringify(['delete:3']) &&
-    report.upload2.ok === true &&
-    remoteAfter2.length === 4 &&
-    !byId(remoteAfter2, 3) &&
-    byId(remoteAfter2, 4)?.name === '本地新标记' &&
-    byId(remoteAfter2, 5)?.name === '小明推荐红肠' &&
-    report.state5OwnKeys.length === 0 &&
-    /data: 更新共享标记数据/.test(report.gitLog) &&
-    /data: 更新共享标记数据/.test(report.remoteGitLog) &&
+    report.state1.localCount === 3 && report.state1.sharedCount === 3 &&
+    report.state1.submissions.length === 3 &&
+    report.cards1.length === 3 &&
+    report.cardZhang1 && JSON.stringify(report.cardZhang1.keys.map((k) => k.key).sort()) === JSON.stringify(['add:1', 'delete:2:2', 'update:1:0'].sort()) &&
+    report.cardZhang1.badges.includes('老张烧烤(改)') &&
+    report.cardZhang1.note.includes('提交人：张三') &&
+    report.cardLi && report.cardLi.badges.includes('待忽略标记') &&
+    report.cardLegacy && report.cardLegacy.note.includes('旧格式提交') &&
+    report.refreshGithub && report.refreshGithub.message.includes('已从 GitHub 刷新提交列表') &&
+    report.approvePartial.ok === true &&
+    report.approvePartial.message.includes('已同意 2 项') &&
+    report.approvePartial.message.includes('还剩 1 项待处理') &&
+    report.approvePartial.log.includes('[git push] ok') &&
+    report.afterPartial.shared.length === 3 &&
+    byId(report.afterPartial.shared, 1)?.name === '老张烧烤' &&
+    byId(report.afterPartial.shared, 1)?.note === '原备注' &&
+    !byId(report.afterPartial.shared, 2) &&
+    byId(report.afterPartial.shared, 4)?.name === '张三新店' &&
+    byId(report.afterPartial.local, 4)?.name === '张三新店' &&
+    JSON.stringify(report.afterPartial.local) === JSON.stringify(report.afterPartial.shared) &&
+    report.afterPartial.remoteShared.length === 3 &&
+    byId(report.afterPartial.remoteShared, 4)?.name === '张三新店' &&
+    partialSub && partialSub.items.length === 1 && partialSub.items[0].action === 'update' && partialSub.items[0].id === 1 &&
+    /review: 同意 张三 的提交/.test(report.afterPartial.log) &&
+    report.cardZhang2 && JSON.stringify(report.cardZhang2.keys.map((k) => k.key)) === JSON.stringify(['update:1:0']) &&
+    report.approveRest.ok === true && report.approveRest.message.includes('已同意 1 项') &&
+    report.approveRest.message.includes('已全部处理') &&
+    report.approveRest.log.includes('[git push] ok') &&
+    report.afterRest.shared.length === 3 &&
+    byId(report.afterRest.shared, 1)?.name === '老张烧烤(改)' &&
+    byId(report.afterRest.shared, 1)?.note === '新备注' &&
+    byId(report.afterRest.shared, 1)?.lng === 126.6801 &&
+    JSON.stringify(report.afterRest.local) === JSON.stringify(report.afterRest.shared) &&
+    report.afterRest.submissionGoneRemote === true && report.afterRest.submissionGoneLocal === true &&
+    JSON.stringify(report.afterRest.remoteShared) === JSON.stringify(report.afterRest.shared) &&
+    report.cards2.includes('legacy-王小.json') && report.cards2.includes('李四-dev-2.json') && !report.cards2.includes('张三-dev-1.json') &&
+    report.approveLegacy.ok === true && report.approveLegacy.message.includes('已同意 2 项') &&
+    report.afterLegacy.legacyGone === true &&
+    report.afterLegacy.shared.length === 4 &&
+    byId(report.afterLegacy.shared, 1)?.note === '旧格式备注' &&
+    legacyNew && legacyNew.id === 5 && legacyNew.author === '王小' &&
+    typeof legacyNew.lng === 'number' && typeof legacyNew.lat === 'number' &&
+    typeof legacyNew.area === 'string' && legacyNew.area.length > 0 && !('x' in legacyNew) &&
+    JSON.stringify(report.afterLegacy.local) === JSON.stringify(report.afterLegacy.shared) &&
+    JSON.stringify(report.afterLegacy.remoteShared) === JSON.stringify(report.afterLegacy.shared) &&
+    report.afterLegacy.log.includes('review: 同意 legacy-王小') &&
+    report.cards3.includes('李四-dev-2.json') === true && report.cards3.includes('legacy-王小.json') === false &&
+    report.ignoreLi.ok === true && report.ignoreLi.message.includes('已忽略 1 项') &&
+    report.ignoreLi.log.includes('[git push] ok') &&
+    report.afterIgnore.submissionGoneRemote === true &&
+    report.afterIgnore.shared.length === 4 &&
+    JSON.stringify(report.afterIgnore.remoteShared) === JSON.stringify(report.afterLegacy.shared) &&
+    report.afterIgnore.log.includes('review: 忽略 李四') &&
+    report.cards4.length === 0 && report.emptyText && report.emptyText.includes('暂无待审建议') &&
     CONSOLE_LOGS.filter((l) => l.level === 'error').length === 0;
 
   finish(ok ? 0 : 1, report);

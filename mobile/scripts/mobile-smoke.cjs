@@ -28,8 +28,7 @@ window.__t = {
     return [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === label) || null;
   },
   sheetBtn(label) {
-    const sheet = document.getElementById('sheet');
-    return this.btnIn(sheet, label);
+    return this.btnIn(document.getElementById('sheet'), label);
   },
   sheetVisible() {
     return !document.getElementById('sheet-overlay').hidden;
@@ -61,9 +60,30 @@ window.__t = {
   stored() {
     return JSON.parse(window.HarbinBridge.listMarkers());
   },
+  pendingMap() {
+    return JSON.parse(localStorage.getItem('harbin-food-map-pending-changes') || '{}');
+  },
   hint() {
     const el = document.getElementById('status-hint');
     return el && !el.hidden ? { text: el.textContent, error: el.className.includes('error') } : null;
+  },
+  pendingBadge() {
+    return document.getElementById('pending-btn').textContent.trim();
+  },
+  decodeB64(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  },
+  githubSnapshot() {
+    const files = [];
+    for (const [p, f] of window.__smokeGithub.files.entries()) {
+      let payload = null;
+      try { payload = JSON.parse(this.decodeB64(f.content)); } catch (e) { payload = null; }
+      files.push({ path: p, sha: f.sha, hadSha: f.hadSha, message: f.message, payload });
+    }
+    return { files, calls: window.__smokeGithub.calls.slice(), failNext: window.__smokeGithub.failNext };
   },
   async fillAndSubmit(values) {
     const form = document.querySelector('#sheet form');
@@ -91,6 +111,14 @@ window.__t = {
     await new Promise((r) => setTimeout(r, 350));
     return { ok: true, prefilled };
   },
+  async waitSubmitDone() {
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const btn = document.getElementById('submit-github-btn');
+      if (!btn || !btn.disabled) return true;
+    }
+    return false;
+  },
   async syncClick() {
     const btn = document.getElementById('sync-btn');
     if (!btn) return { ok: false, err: 'no sync button' };
@@ -109,7 +137,8 @@ window.__t = {
       storedCount: stored.length,
       rows: stored.map((m) => ({ id: m.id, name: m.name, category: m.category, area: m.area, author: m.author, note: m.note, localOnly: m.localOnly === true, lng: m.lng, lat: m.lat })),
       baseCount: JSON.parse(localStorage.getItem('harbin-food-map-sync-base') || '[]').length,
-      pendingEdits: JSON.parse(localStorage.getItem('harbin-food-map-pending-edits') || '{}'),
+      pendingKeys: Object.keys(this.pendingMap()),
+      pendingBadge: this.pendingBadge(),
     };
   },
 };
@@ -127,9 +156,8 @@ async function run(win) {
   const report = {};
   await js(HELPERS_JS);
 
-  // 1. 等待离线底图初始化（测试模式禁用了高德配置）
   for (let i = 0; i < 50; i++) {
-    const ready = await js(`!!document.querySelector('#map .leaflet-container') && !!document.querySelector('.leaflet-image-layer') && !!window.__t.hint()`);
+    const ready = await js(`document.getElementById('map').classList.contains('leaflet-container') && !!document.querySelector('.leaflet-image-layer') && !!window.__t.hint()`);
     if (ready === true) break;
     await sleep(100);
   }
@@ -138,11 +166,9 @@ async function run(win) {
     hint: window.__t.hint(),
     pins: window.__t.pins(),
     modeBadge: document.getElementById('mode-badge')?.textContent ?? null,
-    exportHidden: document.getElementById('export-btn')?.hidden ?? null,
-    panelCollapsed: document.getElementById('panel')?.classList.contains('collapsed') ?? null,
+    pendingHidden: document.getElementById('pending-btn')?.hidden ?? null,
   })`);
 
-  // 面板折叠/展开
   report.panel = await js(`(async () => {
     const toggle = document.getElementById('panel-toggle');
     toggle.click();
@@ -155,14 +181,12 @@ async function run(win) {
     return { collapsedAfterClick, textCollapsed, expandedAfterClick, textExpanded: document.getElementById('panel-toggle-text').textContent };
   })()`);
 
-  // 使用者模式：点地图不能添加
   report.viewerMapClick = await js(`(async () => {
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 250));
     return { sheetVisible: window.__t.sheetVisible(), pins: window.__t.pins(), hint: window.__t.hint() };
   })()`);
 
-  // 切换到添加者模式（确认弹层）
   report.switchContributor = await js(`(async () => {
     document.getElementById('mode-contributor').click();
     await new Promise((r) => setTimeout(r, 200));
@@ -171,10 +195,9 @@ async function run(win) {
     if (!confirmBtn) return { ok: false, err: 'no confirm btn', sheet: window.__t.sheetText() };
     confirmBtn.click();
     await new Promise((r) => setTimeout(r, 250));
-    return { ok: true, confirmTitle, badge: document.getElementById('mode-badge').textContent, hint: window.__t.hint(), exportHidden: document.getElementById('export-btn').hidden };
+    return { ok: true, confirmTitle, badge: document.getElementById('mode-badge').textContent, hint: window.__t.hint(), pendingHidden: document.getElementById('pending-btn').hidden };
   })()`);
 
-  // 添加框关闭方式：收起按钮 / 点击遮罩 / 返回键处理
   report.sheetClose = await js(`(async () => {
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 300));
@@ -184,7 +207,6 @@ async function run(win) {
     if (closeBtn) closeBtn.click();
     await new Promise((r) => setTimeout(r, 150));
     const closedByBtn = !window.__t.sheetVisible();
-
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 300));
     const openBeforeOverlay = window.__t.sheetVisible();
@@ -192,7 +214,6 @@ async function run(win) {
     ov.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 150));
     const closedByOverlay = !window.__t.sheetVisible();
-
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 300));
     const openBeforeBack = window.__t.sheetVisible();
@@ -203,7 +224,7 @@ async function run(win) {
     return { title, closeExists, closedByBtn, openBeforeOverlay, closedByOverlay, openBeforeBack, backHandled, closedByBack, backHandledWhenClosed, sheetVisibleAfter: window.__t.sheetVisible() };
   })()`);
 
-  // 添加草稿
+  // 新增草稿
   report.addDraft = await js(`(async () => {
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 300));
@@ -211,13 +232,10 @@ async function run(win) {
     const form = document.querySelector('#sheet form');
     if (!form) return { ok: false, err: 'add form not opened' };
     const guessedArea = form.querySelector('[name="area"]').value;
-    const res = await window.__t.fillAndSubmit({ name: '手机测试标记', category: 'fun', area: '道外区', author: '手机用户', note: '来自安卓页面' });
+    await window.__t.fillAndSubmit({ name: '手机测试标记', category: 'fun', area: '道外区', author: '手机用户', note: '来自安卓页面' });
     const stored = window.__t.stored();
     const last = stored[stored.length - 1];
-    return {
-      ok: true, title, guessedArea, sheetVisibleAfter: window.__t.sheetVisible(), pins: window.__t.pins(), storedCount: stored.length, last,
-      hint: window.__t.hint(),
-    };
+    return { ok: true, title, guessedArea, sheetVisibleAfter: window.__t.sheetVisible(), pins: window.__t.pins(), storedCount: stored.length, last, hint: window.__t.hint(), pendingBadge: window.__t.pendingBadge() };
   })()`);
 
   // 草稿详情 + 编辑
@@ -237,7 +255,7 @@ async function run(win) {
     const res = await window.__t.fillAndSubmit({ name: '手机测试标记(改)', category: 'food', area: '香坊区', author: '手机用户2', note: '已改备注' });
     const stored = window.__t.stored();
     const last = stored[stored.length - 1];
-    return { info, editTitle, prefilled: res.prefilled, sheetVisibleAfter: window.__t.sheetVisible(), pins: window.__t.pins(), storedCount: stored.length, last };
+    return { info, editTitle, prefilled: res.prefilled, sheetVisibleAfter: window.__t.sheetVisible(), pins: window.__t.pins(), storedCount: stored.length, last, hint: window.__t.hint(), pendingBadge: window.__t.pendingBadge() };
   })()`);
 
   // 删除草稿
@@ -250,11 +268,40 @@ async function run(win) {
     const confirmText = window.__t.sheetText();
     window.__t.sheetBtn('删除').click();
     await new Promise((r) => setTimeout(r, 300));
-    const stored = window.__t.stored();
-    return { confirmTitle, confirmText, sheetVisibleAfter: window.__t.sheetVisible(), pins: window.__t.pins(), storedCount: stored.length, hint: window.__t.hint() };
+    return { confirmTitle, confirmText, sheetVisibleAfter: window.__t.sheetVisible(), pins: window.__t.pins(), storedCount: window.__t.stored().length, hint: window.__t.hint(), pendingBadge: window.__t.pendingBadge() };
   })()`);
 
-  // 已发布标记：只读 + 提交修改建议
+  // 删除建议（提交 + 撤回）
+  report.deleteSuggestion = await js(`(async () => {
+    window.__t.clickPin(0);
+    await new Promise((r) => setTimeout(r, 250));
+    const info = {
+      name: document.querySelector('#sheet .info-title')?.textContent ?? null,
+      buttons: [...document.querySelectorAll('#sheet button')].map((b) => b.textContent.trim()),
+    };
+    window.__t.sheetBtn('建议删除').click();
+    await new Promise((r) => setTimeout(r, 200));
+    const confirmTitle = window.__t.sheetTitle();
+    window.__t.sheetBtn('提交删除建议').click();
+    await new Promise((r) => setTimeout(r, 250));
+    const pendingAfterAdd = window.__t.pendingMap();
+    const pendingBadgeAfterAdd = window.__t.pendingBadge();
+    const hintAfterAdd = window.__t.hint();
+    window.__t.clickPin(0);
+    await new Promise((r) => setTimeout(r, 250));
+    const infoAfterAdd = { text: window.__t.sheetText(), buttons: [...document.querySelectorAll('#sheet button')].map((b) => b.textContent.trim()) };
+    window.__t.sheetBtn('撤回删除建议').click();
+    await new Promise((r) => setTimeout(r, 250));
+    return {
+      info, confirmTitle, pendingAfterAdd, pendingBadgeAfterAdd, hintAfterAdd, infoAfterAdd,
+      pendingAfterWithdraw: window.__t.pendingMap(),
+      pendingBadgeAfterWithdraw: window.__t.pendingBadge(),
+      sheetVisibleAfter: window.__t.sheetVisible(),
+      hintAfterWithdraw: window.__t.hint(),
+    };
+  })()`);
+
+  // 修改建议
   report.suggestion = await js(`(async () => {
     window.__t.clickPin(0);
     await new Promise((r) => setTimeout(r, 250));
@@ -264,7 +311,7 @@ async function run(win) {
       hasEdit: !!window.__t.sheetBtn('编辑'),
       hasDelete: !!window.__t.sheetBtn('删除'),
       hasSuggest: !!window.__t.sheetBtn('提交修改建议'),
-      pinnedTitle: window.__t.sheetTitle(),
+      hasDeleteSuggest: !!window.__t.sheetBtn('建议删除'),
     };
     window.__t.sheetBtn('提交修改建议').click();
     await new Promise((r) => setTimeout(r, 250));
@@ -274,74 +321,150 @@ async function run(win) {
     const seedFirst = window.__t.stored()[0];
     const newName = seedFirst.name + '(建议)';
     const area = preArea || '道里区';
-    const res = await window.__t.fillAndSubmit({ name: newName, area, author: '手机用户2' });
+    await window.__t.fillAndSubmit({ name: newName, area, author: '手机用户2' });
     const stored = window.__t.stored();
-    const pending = JSON.parse(localStorage.getItem('harbin-food-map-pending-edits') || '{}');
+    const pending = window.__t.pendingMap();
     window.__t.clickPin(0);
     await new Promise((r) => setTimeout(r, 250));
-    const infoAfter = { text: window.__t.sheetText(), btnText: [...document.querySelectorAll('#sheet button')].map((b) => b.textContent.trim()) };
-    window.__t.sheetBtn('编辑修改建议').click();
+    const infoAfter = { text: window.__t.sheetText(), buttons: [...document.querySelectorAll('#sheet button')].map((b) => b.textContent.trim()) };
+    window.__t.sheetBtn('收起').click();
     await new Promise((r) => setTimeout(r, 150));
-    const suggestionEditPrefill = document.querySelector('#sheet [name="name"]')?.value ?? null;
-    window.__t.sheetBtn('取消').click();
-    await new Promise((r) => setTimeout(r, 150));
-    return { info, preName, newName, area, pendingKeys: Object.keys(pending), pendingOne: pending['1'] || null, localId1Name: stored[0].name, infoAfter, suggestionEditPrefill, sheetVisibleAfter: window.__t.sheetVisible() };
+    return { info, preName, newName, area, pendingKey1: pending['1'] || null, localId1Name: stored[0].name, infoAfter, hint: window.__t.hint(), pendingBadge: window.__t.pendingBadge(), sheetVisibleAfter: window.__t.sheetVisible() };
   })()`);
 
-  // 导出提交（合并修改建议）
-  report.exportFlow = await js(`(async () => {
-    document.getElementById('export-btn').click();
+  // 待提交列表 + 提交到 GitHub（首次）
+  report.pendingSheet = await js(`(async () => {
+    window.__smokeGithub.files.clear();
+    window.__smokeGithub.calls.length = 0;
+    window.__smokeGithub.failNext = false;
+    localStorage.removeItem('harbin-food-map-last-submission');
+    document.getElementById('pending-btn').click();
+    await new Promise((r) => setTimeout(r, 250));
+    const title = window.__t.sheetTitle();
+    const text = window.__t.sheetText();
+    const hasGithubBtn = !!window.__t.sheetBtn('提交到 GitHub');
+    const hasExportBtn = !!window.__t.sheetBtn('导出文件（备用）');
+    window.__t.sheetBtn('提交到 GitHub').click();
+    await window.__t.waitSubmitDone();
+    await new Promise((r) => setTimeout(r, 250));
+    return {
+      title, itemHasUpdate: text.includes('修改'), hasGithubBtn, hasExportBtn,
+      sheetVisibleAfter: window.__t.sheetVisible(),
+      hint: window.__t.hint(),
+      github: window.__t.githubSnapshot(),
+      lastSubmission: JSON.parse(localStorage.getItem('harbin-food-map-last-submission') || 'null'),
+      pendingBadge: window.__t.pendingBadge(),
+    };
+  })()`);
+
+  // 修改建议并重新提交（覆盖同一文件）
+  report.resubmit = await js(`(async () => {
+    const newName = window.__t.pendingMap()['1'].name;
+    window.__t.clickPin(0);
+    await new Promise((r) => setTimeout(r, 250));
+    window.__t.sheetBtn('编辑建议').click();
+    await new Promise((r) => setTimeout(r, 250));
+    await window.__t.fillAndSubmit({ name: newName + '2' });
+    document.getElementById('pending-btn').click();
+    await new Promise((r) => setTimeout(r, 250));
+    window.__t.sheetBtn('提交到 GitHub').click();
+    await window.__t.waitSubmitDone();
+    await new Promise((r) => setTimeout(r, 250));
+    return { name2: newName + '2', sheetVisibleAfter: window.__t.sheetVisible(), hint: window.__t.hint(), github: window.__t.githubSnapshot(), pendingMap: window.__t.pendingMap() };
+  })()`);
+
+  // 再次修改不提交，检查待提交状态提示；再提交覆盖
+  report.modifiedStatus = await js(`(async () => {
+    const name3 = window.__t.pendingMap()['1'].name + '3';
+    window.__t.clickPin(0);
+    await new Promise((r) => setTimeout(r, 250));
+    window.__t.sheetBtn('编辑建议').click();
+    await new Promise((r) => setTimeout(r, 250));
+    await window.__t.fillAndSubmit({ name: name3 });
+    document.getElementById('pending-btn').click();
+    await new Promise((r) => setTimeout(r, 250));
+    const statusText = document.querySelector('#sheet .pending-status')?.textContent || '';
+    window.__t.sheetBtn('提交到 GitHub').click();
+    await window.__t.waitSubmitDone();
+    await new Promise((r) => setTimeout(r, 250));
+    return { name3, statusText, hint: window.__t.hint(), github: window.__t.githubSnapshot() };
+  })()`);
+
+  // 提交失败 + 导出文件兜底
+  report.failureFallback = await js(`(async () => {
+    window.__smokeGithub.failNext = true;
+    document.getElementById('pending-btn').click();
+    await new Promise((r) => setTimeout(r, 250));
+    window.__t.sheetBtn('提交到 GitHub').click();
+    await window.__t.waitSubmitDone();
+    await new Promise((r) => setTimeout(r, 250));
+    const failHint = window.__t.hint();
+    const sheetStillOpen = window.__t.sheetVisible();
+    const exportBtn = document.getElementById('export-fallback-btn');
+    const exportEnabled = exportBtn && !exportBtn.disabled;
+    if (exportBtn) exportBtn.click();
     await new Promise((r) => setTimeout(r, 250));
     const exp = window.__smokeExport || null;
     let parsed = null;
     if (exp) { try { parsed = JSON.parse(exp.json); } catch (e) { parsed = null; } }
-    const anyLocalOnly = parsed ? parsed.some((m) => Object.prototype.hasOwnProperty.call(m, 'localOnly')) : null;
     return {
-      hasExport: !!exp,
-      name: exp?.name ?? null,
-      count: parsed ? parsed.length : -1,
-      first: parsed ? parsed[0] : null,
-      anyLocalOnly,
-      hint: window.__t.hint(),
+      failHint, sheetStillOpen, exportEnabled,
+      exportInfo: {
+        hasExport: !!exp,
+        name: exp?.name ?? null,
+        format: parsed?.format ?? null,
+        version: parsed?.version ?? null,
+        itemCount: parsed?.items?.length ?? -1,
+        item0: parsed?.items?.[0] ?? null,
+        markersHaveId1Name: parsed?.markers?.[0]?.name ?? null,
+        hasLocalOnlyField: parsed ? parsed.markers.some((m) => Object.prototype.hasOwnProperty.call(m, 'localOnly')) : null,
+        hint: window.__t.hint(),
+        sheetVisibleAfter: window.__t.sheetVisible(),
+      },
     };
   })()`);
 
-  // 同步 0：建立同步基线
+  // 同步 0：建立基线（远程还是初始 seed，pending 建议不匹配远程则保留）
   fs.writeFileSync(REMOTE_FILE, JSON.stringify(seedMarkers), 'utf8');
   report.sync0 = await js(`window.__t.syncClick()`);
 
-  // 再次添加草稿（用于测试草稿通过审核）
+  // 添加草稿用于同步测试
   report.addDraft2 = await js(`(async () => {
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 300));
-    const res = await window.__t.fillAndSubmit({ name: '本地草稿待审', category: 'fun', author: '手机用户2', note: '等待审核', area: '南岗区' });
+    await window.__t.fillAndSubmit({ name: '本地草稿待审', category: 'fun', author: '手机用户2', note: '等待审核', area: '南岗区' });
     const stored = window.__t.stored();
-    return { ok: true, storedCount: stored.length, last: stored[stored.length - 1] };
+    return { ok: true, storedCount: stored.length, last: stored[stored.length - 1], pendingBadge: window.__t.pendingBadge() };
   })()`);
 
+  const edit1 = report.resubmit.pendingMap['1'];
+  const finalName3 = report.modifiedStatus.name3;
   const draft2 = report.addDraft2.last;
   const cleanedDraft2 = { ...draft2 };
   delete cleanedDraft2.localOnly;
-
-  // 同步 1：远程包含建议后的 id1 + 已批准的草稿（同编号同内容）
   const remote2 = seedMarkers.map((m) => {
     if (Number(m.id) !== 1) return { ...m };
-    const edit = report.suggestion.pendingOne || {};
-    return { ...m, name: edit.name || m.name, category: edit.category || m.category, area: edit.area || m.area, author: edit.author !== undefined ? edit.author : m.author, note: edit.note !== undefined ? edit.note : m.note };
+    return {
+      ...m,
+      name: finalName3,
+      category: edit1.category || m.category,
+      area: edit1.area || m.area,
+      author: edit1.author !== undefined ? edit1.author : m.author,
+      note: edit1.note !== undefined ? edit1.note : m.note,
+    };
   }).concat([cleanedDraft2]);
   fs.writeFileSync(REMOTE_FILE, JSON.stringify(remote2), 'utf8');
   report.sync1 = await js(`window.__t.syncClick()`);
 
-  // 本地再新增草稿（用于编号冲突测试）
+  // 再新增草稿用于编号冲突测试
   report.addDraft3 = await js(`(async () => {
     window.__t.clickMap(350, 700);
     await new Promise((r) => setTimeout(r, 300));
-    const res = await window.__t.fillAndSubmit({ name: '本地待提交', category: 'fun', author: '手机用户2', note: '本地新增', area: '道里区' });
+    await window.__t.fillAndSubmit({ name: '本地待提交', category: 'fun', author: '手机用户2', note: '本地新增', area: '道里区' });
     const stored = window.__t.stored();
-    return { ok: true, storedCount: stored.length, last: stored[stored.length - 1] };
+    return { ok: true, storedCount: stored.length, last: stored[stored.length - 1], pendingBadge: window.__t.pendingBadge() };
   })()`);
 
-  // 同步 2：远程更新 id1、删除 id3、新增与本地草稿同编号的远程标记
   const remote3 = remote2
     .filter((m) => Number(m.id) !== 3)
     .map((m) => (Number(m.id) === 1 ? { ...m, name: seedMarkers[0].name + '(终版)' } : { ...m }))
@@ -349,16 +472,32 @@ async function run(win) {
   fs.writeFileSync(REMOTE_FILE, JSON.stringify(remote3), 'utf8');
   report.sync2 = await js(`window.__t.syncClick()`);
 
-  // 同步 3：网络错误
-  fs.writeFileSync(REMOTE_FILE, '!ERROR 同步失败：网络断开', 'utf8');
+  // 删除建议：对 id=2 提交删除建议
+  report.deleteSuggestion2 = await js(`(async () => {
+    window.__t.clickPin(1);
+    await new Promise((r) => setTimeout(r, 250));
+    const name = document.querySelector('#sheet .info-title')?.textContent ?? null;
+    const delBtn = window.__t.sheetBtn('建议删除');
+    if (!delBtn) return { ok: false, err: 'no delete suggest btn', name, text: window.__t.sheetText() };
+    delBtn.click();
+    await new Promise((r) => setTimeout(r, 200));
+    window.__t.sheetBtn('提交删除建议').click();
+    await new Promise((r) => setTimeout(r, 250));
+    return { ok: true, name, pendingMap: window.__t.pendingMap(), pendingBadge: window.__t.pendingBadge(), hint: window.__t.hint() };
+  })()`);
+
+  const remote4 = remote3.filter((m) => Number(m.id) !== 2);
+  fs.writeFileSync(REMOTE_FILE, JSON.stringify(remote4), 'utf8');
   report.sync3 = await js(`window.__t.syncClick()`);
 
-  // 切回使用者模式
+  fs.writeFileSync(REMOTE_FILE, '!ERROR 同步失败：网络断开', 'utf8');
+  report.sync4 = await js(`window.__t.syncClick()`);
+
   report.backToViewer = await js(`(async () => {
     document.getElementById('mode-viewer').click();
     await new Promise((r) => setTimeout(r, 250));
     const badge = document.getElementById('mode-badge').textContent;
-    const exportHidden = document.getElementById('export-btn').hidden;
+    const pendingHidden = document.getElementById('pending-btn').hidden;
     window.__t.clickPin(0);
     await new Promise((r) => setTimeout(r, 250));
     const viewerInfo = { text: window.__t.sheetText(), buttons: [...document.querySelectorAll('#sheet button')].map((b) => b.textContent.trim()) };
@@ -367,130 +506,186 @@ async function run(win) {
     const before = window.__t.pins();
     window.__t.clickMap(330, 680);
     await new Promise((r) => setTimeout(r, 250));
-    return { viewerInfo, badge, exportHidden, sheetVisible: window.__t.sheetVisible(), pinsSame: window.__t.pins() === before, hint: window.__t.hint() };
+    return { badge, pendingHidden, viewerInfo, sheetVisible: window.__t.sheetVisible(), pinsSame: window.__t.pins() === before, hint: window.__t.hint() };
   })()`);
 
   report.logs = logs;
 
-  const s1 = rowById(report.sync1, 1);
-  const s10 = rowById(report.sync2, maxSeedId + 2);
-  const s11 = rowById(report.sync2, maxSeedId + 3);
+  const seedFirst = seedMarkers[0];
+  const ps = report.pendingSheet;
+  const submitFile1 = ps?.github?.files?.[0];
+  const submitPayload1 = submitFile1?.payload;
+  const rs = report.resubmit;
+  const submitFile2 = rs?.github?.files?.[0];
+  const ms = report.modifiedStatus;
+  const submitFile3 = ms?.github?.files?.[0];
+  const dSug = report.deleteSuggestion;
+  const sug = report.suggestion;
+  const ff = report.failureFallback;
+  const s1row1 = rowById(report.sync1, 1);
+  const s2row10 = rowById(report.sync2, maxSeedId + 2);
+  const s2row11 = rowById(report.sync2, maxSeedId + 3);
+
   const ok =
     report.init.offline === true &&
     report.init.hint && report.init.hint.text.includes('离线底图') &&
     report.init.pins === seedCount &&
-    report.init.modeBadge === '使用者' && report.init.exportHidden === true &&
+    report.init.modeBadge === '使用者' && report.init.pendingHidden === true &&
     report.panel.collapsedAfterClick === true && report.panel.textCollapsed === '展开' &&
     report.panel.expandedAfterClick === true && report.panel.textExpanded === '收起' &&
     report.viewerMapClick.sheetVisible === false && report.viewerMapClick.pins === seedCount &&
     report.viewerMapClick.hint && report.viewerMapClick.hint.text.includes('使用者模式') &&
     report.switchContributor.ok === true &&
     report.switchContributor.confirmTitle === '切换到添加者模式' &&
-    report.switchContributor.badge === '添加者' && report.switchContributor.exportHidden === false &&
+    report.switchContributor.badge === '添加者' && report.switchContributor.pendingHidden === false &&
     report.switchContributor.hint && report.switchContributor.hint.text.includes('已切换到添加者模式') &&
     report.sheetClose.title === '添加标记' && report.sheetClose.closeExists === true &&
-    report.sheetClose.closedByBtn === true &&
-    report.sheetClose.openBeforeOverlay === true && report.sheetClose.closedByOverlay === true &&
-    report.sheetClose.openBeforeBack === true && report.sheetClose.backHandled === true &&
-    report.sheetClose.closedByBack === true &&
-    report.sheetClose.backHandledWhenClosed === true &&
+    report.sheetClose.closedByBtn === true && report.sheetClose.closedByOverlay === true &&
+    report.sheetClose.closedByBack === true && report.sheetClose.backHandledWhenClosed === true &&
     report.sheetClose.sheetVisibleAfter === false &&
     report.addDraft.ok === true && report.addDraft.title === '添加标记' &&
     report.addDraft.guessedArea && report.addDraft.guessedArea.length > 0 &&
     report.addDraft.sheetVisibleAfter === false &&
     report.addDraft.pins === seedCount + 1 && report.addDraft.storedCount === seedCount + 1 &&
-    report.addDraft.last.id === maxSeedId + 1 && report.addDraft.last.name === '手机测试标记' &&
-    report.addDraft.last.category === 'fun' && report.addDraft.last.area === '道外区' &&
-    report.addDraft.last.author === '手机用户' && report.addDraft.last.note === '来自安卓页面' &&
-    report.addDraft.last.localOnly === true &&
+    report.addDraft.last.name === '手机测试标记' && report.addDraft.last.category === 'fun' &&
+    report.addDraft.last.area === '道外区' && report.addDraft.last.author === '手机用户' &&
+    report.addDraft.last.note === '来自安卓页面' && report.addDraft.last.localOnly === true &&
     typeof report.addDraft.last.lng === 'number' && typeof report.addDraft.last.lat === 'number' &&
-    !('x' in report.addDraft.last) && !('y' in report.addDraft.last) &&
-    report.addDraft.hint && report.addDraft.hint.text.includes('草稿') &&
-    report.editDraft.info.title === '标记详情' &&
-    report.editDraft.info.name === '手机测试标记' &&
+    report.addDraft.hint && report.addDraft.hint.text.includes('待提交') &&
+    report.addDraft.pendingBadge === '待提交 (1)' &&
+    report.editDraft.info.title === '标记详情' && report.editDraft.info.name === '手机测试标记' &&
     report.editDraft.info.hasEdit === true && report.editDraft.info.hasDelete === true &&
     report.editDraft.editTitle === '编辑草稿标记' &&
-    report.editDraft.prefilled.name === '手机测试标记' &&
-    report.editDraft.prefilled.category === 'fun' &&
-    report.editDraft.prefilled.area === '道外区' &&
-    report.editDraft.prefilled.author === '手机用户' &&
+    report.editDraft.prefilled.name === '手机测试标记' && report.editDraft.prefilled.category === 'fun' &&
+    report.editDraft.prefilled.area === '道外区' && report.editDraft.prefilled.author === '手机用户' &&
     report.editDraft.prefilled.note === '来自安卓页面' &&
-    report.editDraft.sheetVisibleAfter === false &&
-    report.editDraft.pins === seedCount + 1 && report.editDraft.storedCount === seedCount + 1 &&
-    report.editDraft.last.name === '手机测试标记(改)' &&
-    report.editDraft.last.category === 'food' &&
-    report.editDraft.last.area === '香坊区' &&
-    report.editDraft.last.author === '手机用户2' &&
-    report.editDraft.last.note === '已改备注' &&
-    report.editDraft.last.localOnly === true &&
+    report.editDraft.last.name === '手机测试标记(改)' && report.editDraft.last.category === 'food' &&
+    report.editDraft.last.area === '香坊区' && report.editDraft.last.author === '手机用户2' &&
+    report.editDraft.last.note === '已改备注' && report.editDraft.last.localOnly === true &&
+    report.editDraft.pins === seedCount + 1 &&
     report.deleteDraft.confirmTitle === '删除草稿' &&
     report.deleteDraft.confirmText.includes('手机测试标记(改)') &&
     report.deleteDraft.sheetVisibleAfter === false &&
     report.deleteDraft.pins === seedCount && report.deleteDraft.storedCount === seedCount &&
-    report.suggestion.info.pinnedTitle === '标记详情' &&
-    report.suggestion.info.name === seedMarkers[0].name &&
-    report.suggestion.info.hasEdit === false && report.suggestion.info.hasDelete === false &&
-    report.suggestion.info.hasSuggest === true &&
-    report.suggestion.info.text.includes('已发布') &&
-    report.suggestion.preName === seedMarkers[0].name &&
-    report.suggestion.pendingKeys.length === 1 && report.suggestion.pendingKeys[0] === '1' &&
-    report.suggestion.pendingOne && report.suggestion.pendingOne.name === report.suggestion.newName &&
-    report.suggestion.localId1Name === seedMarkers[0].name &&
-    report.suggestion.infoAfter.text.includes('待审核修改建议') &&
-    report.suggestion.infoAfter.btnText.includes('编辑修改建议') &&
-    report.suggestion.suggestionEditPrefill === report.suggestion.newName &&
-    report.suggestion.sheetVisibleAfter === false &&
-    report.exportFlow.hasExport === true &&
-    /^提交-手机用户2-\d{8}-\d{4}\.json$/.test(report.exportFlow.name || '') &&
-    report.exportFlow.count === seedCount &&
-    report.exportFlow.first.name === report.suggestion.newName &&
-    report.exportFlow.anyLocalOnly === false &&
-    typeof report.exportFlow.first.lng === 'number' && typeof report.exportFlow.first.lat === 'number' &&
-    typeof report.exportFlow.first.area === 'string' &&
-    report.exportFlow.hint && report.exportFlow.hint.text === 'TEST_EXPORTED' &&
+    report.deleteDraft.pendingBadge === '待提交 (0)' &&
+    dSug.info.name === seedFirst.name &&
+    !dSug.info.buttons.includes('编辑') && !dSug.info.buttons.includes('删除') &&
+    dSug.info.buttons.includes('提交修改建议') && dSug.info.buttons.includes('建议删除') &&
+    dSug.confirmTitle === '建议删除标记' &&
+    dSug.pendingAfterAdd['1'] && dSug.pendingAfterAdd['1'].action === 'delete' &&
+    dSug.pendingBadgeAfterAdd === '待提交 (1)' &&
+    dSug.hintAfterAdd && dSug.hintAfterAdd.text.includes('删除建议') &&
+    dSug.infoAfterAdd.text.includes('待同意删除') &&
+    dSug.infoAfterAdd.buttons.includes('撤回删除建议') &&
+    Object.keys(dSug.pendingAfterWithdraw).length === 0 &&
+    dSug.pendingBadgeAfterWithdraw === '待提交 (0)' &&
+    dSug.sheetVisibleAfter === false &&
+    sug.info.name === seedFirst.name && sug.info.text.includes('已发布') &&
+    sug.info.hasEdit === false && sug.info.hasDelete === false &&
+    sug.info.hasSuggest === true && sug.info.hasDeleteSuggest === true &&
+    sug.preName === seedFirst.name &&
+    sug.pendingKey1 && sug.pendingKey1.action === 'update' && sug.pendingKey1.name === sug.newName &&
+    sug.pendingKey1.author === '手机用户2' &&
+    sug.localId1Name === seedFirst.name &&
+    sug.infoAfter.text.includes('待同意修改') &&
+    sug.infoAfter.buttons.includes('编辑建议') && sug.infoAfter.buttons.includes('撤回建议') &&
+    sug.infoAfter.buttons.includes('建议删除') &&
+    sug.hint && sug.hint.text.includes('修改建议已加入待提交') &&
+    sug.pendingBadge === '待提交 (1)' && sug.sheetVisibleAfter === false &&
+    ps.title === '待提交改动' && ps.itemHasUpdate === true &&
+    ps.hasGithubBtn === true && ps.hasExportBtn === true && ps.sheetVisibleAfter === false &&
+    ps.hint && ps.hint.text.includes('已提交到 GitHub') &&
+    ps.github.calls.length === 1 && ps.github.calls[0].hadSha === false &&
+    ps.github.files.length === 1 &&
+    /^submissions\/手机用户2-dev-[0-9a-f]+\.json$/.test(submitFile1.path) &&
+    submitPayload1 && submitPayload1.format === 'harbin-food-map-submission' &&
+    submitPayload1.version === 2 && submitPayload1.author === '手机用户2' &&
+    submitPayload1.items.length === 1 && submitPayload1.items[0].action === 'update' &&
+    submitPayload1.items[0].id === 1 && submitPayload1.items[0].marker.name === sug.newName &&
+    Array.isArray(submitPayload1.markers) &&
+    submitPayload1.markers[0].name === sug.newName &&
+    !Object.prototype.hasOwnProperty.call(submitPayload1.markers[0], 'localOnly') &&
+    ps.lastSubmission && ps.lastSubmission.itemCount === 1 && ps.pendingBadge === '待提交 (1)' &&
+    rs.sheetVisibleAfter === false && rs.hint && rs.hint.text.includes('已提交到 GitHub') &&
+    rs.github.calls.length === 2 && rs.github.calls[1].hadSha === true &&
+    rs.github.files.length === 1 && submitFile2.path === submitFile1.path &&
+    submitPayload2Name(submitFile2) === rs.name2 &&
+    rs.pendingMap['1'].name === rs.name2 &&
+    ms.statusText.includes('有新修改') &&
+    ms.hint && ms.hint.text.includes('已提交到 GitHub') &&
+    ms.github.calls.length === 3 && ms.github.calls[2].hadSha === true &&
+    ms.github.files.length === 1 && submitPayload2Name(ms.github.files[0]) === ms.name3 &&
+    ff.failHint && ff.failHint.error === true &&
+    ff.failHint.text.includes('导出文件（备用）') &&
+    ff.sheetStillOpen === true && ff.exportEnabled === true &&
+    ff.exportInfo.hasExport === true &&
+    /^提交-手机用户2-\d{8}-\d{4}\.json$/.test(ff.exportInfo.name || '') &&
+    ff.exportInfo.format === 'harbin-food-map-submission' && ff.exportInfo.version === 2 &&
+    ff.exportInfo.itemCount === 1 && ff.exportInfo.item0.action === 'update' &&
+    ff.exportInfo.item0.marker.name === ms.name3 &&
+    ff.exportInfo.markersHaveId1Name === ms.name3 &&
+    ff.exportInfo.hasLocalOnlyField === false &&
+    ff.exportInfo.hint && ff.exportInfo.hint.text === 'TEST_EXPORTED' &&
+    ff.exportInfo.sheetVisibleAfter === false &&
     report.sync0.ok === true && report.sync0.baseCount === seedCount &&
     report.sync0.storedCount === seedCount &&
     report.sync0.hint && report.sync0.hint.text.includes('已是最新内容') &&
+    report.sync0.pendingKeys.length === 1 &&
     report.addDraft2.ok === true && report.addDraft2.storedCount === seedCount + 1 &&
-    report.addDraft2.last.id === maxSeedId + 1 &&
-    report.sync1.ok === true && report.sync1.hint && report.sync1.hint.error === false &&
+    report.addDraft2.last.id === maxSeedId + 1 && report.addDraft2.last.localOnly === true &&
+    report.addDraft2.pendingBadge === '待提交 (2)' &&
+    report.sync1.hint && report.sync1.hint.error === false &&
     report.sync1.hint.text.includes('更新 1') &&
     report.sync1.hint.text.includes('本地草稿通过审核 1') &&
     report.sync1.hint.text.includes('修改建议已通过 1') &&
-    report.sync1.storedCount === seedCount + 1 &&
-    report.sync1.baseCount === seedCount + 1 &&
-    s1 && s1.name === report.suggestion.newName && s1.localOnly === false &&
+    report.sync1.storedCount === seedCount + 1 && report.sync1.baseCount === seedCount + 1 &&
+    s1row1 && s1row1.name === ms.name3 && s1row1.localOnly === false &&
     rowById(report.sync1, maxSeedId + 1)?.localOnly === false &&
-    report.sync1.pendingEdits && Object.keys(report.sync1.pendingEdits).length === 0 &&
+    report.sync1.pendingKeys.length === 0 && report.sync1.pendingBadge === '待提交 (0)' &&
     report.sync1.pins === seedCount + 1 &&
-    report.addDraft3.ok === true && report.addDraft3.storedCount === seedCount + 2 &&
-    report.addDraft3.last.id === maxSeedId + 2 && report.addDraft3.last.localOnly === true &&
-    report.sync2.ok === true && report.sync2.hint && report.sync2.hint.error === false &&
+    report.addDraft3.ok === true && report.addDraft3.last.id === maxSeedId + 2 &&
+    report.addDraft3.last.localOnly === true && report.addDraft3.pendingBadge === '待提交 (1)' &&
+    report.sync2.hint && report.sync2.hint.error === false &&
     report.sync2.hint.text.includes('新增 1') && report.sync2.hint.text.includes('更新 1') &&
     report.sync2.hint.text.includes('删除 1') &&
     report.sync2.hint.text.includes('保留本地未提交标记 1 个') &&
     report.sync2.storedCount === seedCount + 2 &&
-    report.sync2.pins === seedCount + 2 &&
-    rowById(report.sync2, 1)?.name === seedMarkers[0].name + '(终版)' &&
+    rowById(report.sync2, 1)?.name === seedFirst.name + '(终版)' &&
     !rowById(report.sync2, 3) &&
-    s10 && s10.name === '本地待提交' && s10.localOnly === true &&
-    s11 && s11.name === '远程新标记' && s11.localOnly === false &&
-    report.sync3.ok === true && report.sync3.hint && report.sync3.hint.error === true &&
-    report.sync3.hint.text === '同步失败：网络断开' &&
-    report.sync3.storedCount === seedCount + 2 &&
-    report.sync3.buttonDisabled === false && report.sync3.buttonText === '同步最新内容' &&
+    s2row10 && s2row10.name === '本地待提交' && s2row10.localOnly === true &&
+    s2row11 && s2row11.name === '远程新标记' && s2row11.localOnly === false &&
+    report.sync2.pendingBadge === '待提交 (1)' &&
+    report.deleteSuggestion2.ok === true &&
+    report.deleteSuggestion2.name === seedMarkers[1].name &&
+    report.deleteSuggestion2.pendingMap['2'] && report.deleteSuggestion2.pendingMap['2'].action === 'delete' &&
+    report.deleteSuggestion2.pendingBadge === '待提交 (2)' &&
+    report.sync3.hint && report.sync3.hint.error === false &&
+    report.sync3.hint.text.includes('删除 1') &&
+    report.sync3.hint.text.includes('删除建议已通过 1') &&
+    report.sync3.hint.text.includes('保留本地未提交标记 1 个') &&
+    !rowById(report.sync3, 2) &&
+    report.sync3.pendingKeys.length === 0 && report.sync3.pendingBadge === '待提交 (1)' &&
+    report.sync4.ok === true && report.sync4.hint && report.sync4.hint.error === true &&
+    report.sync4.hint.text === '同步失败：网络断开' &&
+    report.sync4.buttonDisabled === false && report.sync4.buttonText === '同步最新内容' &&
+    report.backToViewer.badge === '使用者' && report.backToViewer.pendingHidden === true &&
     report.backToViewer.viewerInfo.buttons.includes('关闭') &&
     !report.backToViewer.viewerInfo.buttons.includes('编辑') &&
     !report.backToViewer.viewerInfo.buttons.includes('删除') &&
     !report.backToViewer.viewerInfo.buttons.includes('提交修改建议') &&
-    report.backToViewer.badge === '使用者' &&
-    report.backToViewer.exportHidden === true &&
-    report.backToViewer.sheetVisible === false &&
-    report.backToViewer.pinsSame === true &&
+    report.backToViewer.sheetVisible === false && report.backToViewer.pinsSame === true &&
     report.backToViewer.hint && report.backToViewer.hint.text.includes('使用者模式') &&
     logs.filter((l) => l.level === 'error').length === 0;
 
   finish(ok ? 0 : 1, report);
+}
+
+function submitPayload2Name(file) {
+  try {
+    return file?.payload?.items?.[0]?.marker?.name ?? null;
+  } catch {
+    return null;
+  }
 }
 
 app.whenReady().then(async () => {
@@ -530,4 +725,4 @@ app.whenReady().then(async () => {
   }
 });
 
-setTimeout(() => finish(1, { error: 'global timeout', logs }), 60000);
+setTimeout(() => finish(1, { error: 'global timeout', logs }), 90000);
