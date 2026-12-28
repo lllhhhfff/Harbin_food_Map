@@ -1,5 +1,8 @@
+amap.config.json
 www/assets/harbin-map.jpg
 www/assets/seed-markers.json
+www/assets/map-meta.json
+www/assets/amap-config.js
 android/app/src/main/assets/www/
 android/.gradle/
 android/build/

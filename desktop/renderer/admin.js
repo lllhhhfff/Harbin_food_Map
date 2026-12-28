@@ -35,11 +35,15 @@ function clearMessage() {
 
 function renderMarkerDetails(marker) {
   const wrap = el('div', 'marker-details');
+  const position = Number.isFinite(Number(marker.lng)) && Number.isFinite(Number(marker.lat))
+    ? `${Number(marker.lng).toFixed(5)}, ${Number(marker.lat).toFixed(5)}`
+    : `${marker.x ?? '?'}, ${marker.y ?? '?'}`;
   const rows = [
     ['分类', categoryLabel(marker.category)],
+    ['区域', marker.area || '（未分区）'],
     ['添加人', marker.author || '（未填写）'],
     ['备注', marker.note || '（无）'],
-    ['位置', `(${marker.x}, ${marker.y})`],
+    ['位置', position],
   ];
   for (const [label, value] of rows) {
     const kv = el('div', 'kv');

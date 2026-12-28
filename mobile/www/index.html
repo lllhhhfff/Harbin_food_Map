@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline' file:; script-src 'self' file:; connect-src 'self' https://raw.githubusercontent.com https://cdn.jsdelivr.net">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: blob: https://*.amap.com https://*.autonavi.com; script-src 'self' file: 'unsafe-inline' 'unsafe-eval' https://webapi.amap.com https://*.amap.com; style-src 'self' 'unsafe-inline' file: https://*.amap.com; img-src 'self' file: data: blob: https://*.amap.com https://*.autonavi.com; connect-src 'self' https://*.amap.com https://*.autonavi.com https://raw.githubusercontent.com https://cdn.jsdelivr.net; font-src 'self' file: data: https://*.amap.com; worker-src 'self' blob:">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>哈尔滨美食地图</title>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
@@ -11,53 +11,40 @@
 <body>
   <div id="map"></div>
 
-  <aside class="panel">
-    <h1>哈尔滨美食地图</h1>
-    <p class="hint">点击地图任意位置添加标记<br>双指缩放 · 拖动平移</p>
-    <ul class="legend">
-      <li><span class="dot dot-food"></span>美食</li>
-      <li><span class="dot dot-fun"></span>好玩</li>
-    </ul>
-    <button type="button" id="sync-btn" class="panel-btn">同步最新内容</button>
-    <button type="button" id="export-btn" class="panel-btn panel-btn-primary">提交给管理员</button>
-    <p id="status-hint" class="status-hint" hidden></p>
-  </aside>
-
-  <template id="form-template">
-    <form class="marker-form">
-      <div class="field">
-        <label for="marker-name">名称</label>
-        <input id="marker-name" name="name" type="text" maxlength="40" placeholder="例如：老厨家锅包肉" required autocomplete="off">
-      </div>
-      <div class="field">
-        <span class="field-label">分类</span>
-        <div class="category-group">
-          <label class="category-option">
-            <input type="radio" name="category" value="food" checked>
-            <span>美食</span>
-          </label>
-          <label class="category-option">
-            <input type="radio" name="category" value="fun">
-            <span>好玩</span>
-          </label>
+  <aside id="panel" class="panel collapsed">
+    <button type="button" id="panel-toggle" class="panel-toggle">
+      <span class="panel-toggle-title">哈尔滨美食地图</span>
+      <span id="mode-badge" class="mode-badge">使用者</span>
+      <span id="panel-toggle-text" class="panel-toggle-text">展开</span>
+    </button>
+    <div class="panel-body">
+      <p id="panel-hint" class="hint">当前为使用者模式（只读）</p>
+      <ul class="legend">
+        <li><span class="dot dot-food"></span>美食</li>
+        <li><span class="dot dot-fun"></span>好玩</li>
+      </ul>
+      <div class="panel-section">
+        <span class="section-label">模式</span>
+        <div class="mode-switch">
+          <button type="button" id="mode-viewer" class="mode-btn active">使用者</button>
+          <button type="button" id="mode-contributor" class="mode-btn">添加者</button>
         </div>
       </div>
-      <div class="field">
-        <label for="marker-author">添加人</label>
-        <input id="marker-author" name="author" type="text" maxlength="20" placeholder="填写你的姓名（选填）" autocomplete="off">
+      <div class="panel-section">
+        <span class="section-label">区域筛选</span>
+        <div id="area-filter" class="chips"></div>
       </div>
-      <div class="field">
-        <label for="marker-note">备注</label>
-        <textarea id="marker-note" name="note" rows="2" maxlength="200" placeholder="推荐菜、人均、营业时间……（选填）"></textarea>
-      </div>
-      <p class="form-error" hidden></p>
-      <div class="actions">
-        <button type="button" class="btn btn-cancel">取消</button>
-        <button type="submit" class="btn btn-save">保存标记</button>
-      </div>
-    </form>
-  </template>
+      <button type="button" id="sync-btn" class="panel-btn">同步最新内容</button>
+      <button type="button" id="export-btn" class="panel-btn panel-btn-primary">提交给管理员</button>
+      <p id="status-hint" class="status-hint" hidden></p>
+    </div>
+  </aside>
 
+  <div id="sheet-overlay" class="sheet-overlay" hidden>
+    <div id="sheet" class="sheet" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <script src="assets/amap-config.js"></script>
   <script src="vendor/leaflet/leaflet.js"></script>
   <script src="app.js"></script>
 </body>

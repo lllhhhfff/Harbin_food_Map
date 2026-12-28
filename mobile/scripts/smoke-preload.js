@@ -1,5 +1,15 @@
 const fs = require('node:fs');
 
+try {
+  Object.defineProperty(window, '__AMAP_CONFIG__', {
+    get: () => null,
+    set: () => {},
+    configurable: true,
+  });
+} catch (e) {
+  // ignore
+}
+
 let store = [];
 try {
   store = JSON.parse(fs.readFileSync(process.env.HARBIN_SMOKE_SEED, 'utf8'));

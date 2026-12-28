@@ -1,22 +1,139 @@
 const MAP_WIDTH = 6912;
 const MAP_HEIGHT = 6912;
+const MAP_BOUNDS = {
+  north: 45.882360730184025,
+  south: 45.675482175606454,
+  west: 126.463623046875,
+  east: 126.76025390625,
+};
+const AREAS = ['道里区', '道外区', '南岗区', '香坊区', '松北区', '平房区', '呼兰区', '阿城区', '双城区', '其他'];
+const DISTRICT_CENTERS = [
+  { name: '道里区', lng: 126.575, lat: 45.755 },
+  { name: '道外区', lng: 126.675, lat: 45.788 },
+  { name: '南岗区', lng: 126.655, lat: 45.745 },
+  { name: '香坊区', lng: 126.695, lat: 45.715 },
+  { name: '松北区', lng: 126.575, lat: 45.805 },
+  { name: '平房区', lng: 126.635, lat: 45.605 },
+  { name: '呼兰区', lng: 126.60, lat: 45.89 },
+  { name: '阿城区', lng: 126.96, lat: 45.54 },
+  { name: '双城区', lng: 126.30, lat: 45.38 },
+];
 const CATEGORY_LABEL = { food: '美食', fun: '好玩' };
 const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
 const STORAGE_KEY = 'harbin-food-map-markers';
 const SYNC_BASE_KEY = 'harbin-food-map-sync-base';
+const PENDING_EDITS_KEY = 'harbin-food-map-pending-edits';
+const MODE_STORAGE_KEY = 'harbin-food-map-mode';
+const PANEL_STORAGE_KEY = 'harbin-food-map-panel-open';
 const REMOTE_URLS = [
   'https://raw.githubusercontent.com/lllhhhfff/Harbin_food_Map/main/shared/markers.json',
   'https://cdn.jsdelivr.net/gh/lllhhhfff/Harbin_food_Map@main/shared/markers.json',
 ];
+const AMAP_CENTER = [126.592, 45.762];
 const bridge = window.HarbinBridge || null;
 
 let markers = [];
+let pendingEdits = {};
+let mode = 'viewer';
+let selectedArea = '全部';
+let panelOpen = false;
 let syncing = false;
 let syncResolver = null;
+let mapBackend = null;
 
 window.__onRemoteMarkers = (json, error) => {
   if (syncResolver) syncResolver(json, error);
 };
+
+/* ---------- 坐标与区域工具 ---------- */
+
+function round6(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+function mercY(lat) {
+  return Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+}
+
+function invMercY(y) {
+  return (180 / Math.PI) * (2 * Math.atan(Math.exp(y)) - Math.PI / 2);
+}
+
+const MERC_N = mercY(MAP_BOUNDS.north);
+const MERC_S = mercY(MAP_BOUNDS.south);
+
+function pixelToGeo(x, y) {
+  const px = Number(x);
+  const py = Number(y);
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  const lng = MAP_BOUNDS.west + (px / MAP_WIDTH) * (MAP_BOUNDS.east - MAP_BOUNDS.west);
+  const m = MERC_N - (py / MAP_HEIGHT) * (MERC_N - MERC_S);
+  return { lng: round6(lng), lat: round6(invMercY(m)) };
+}
+
+function toGeo(marker) {
+  if (!marker || typeof marker !== 'object') return null;
+  const lng = Number(marker.lng);
+  const lat = Number(marker.lat);
+  if (Number.isFinite(lng) && Number.isFinite(lat)) return { lng: round6(lng), lat: round6(lat) };
+  if (Number.isFinite(Number(marker.x)) && Number.isFinite(Number(marker.y))) {
+    return pixelToGeo(marker.x, marker.y);
+  }
+  return null;
+}
+
+function isGeoWithinMap(geo) {
+  if (!geo) return false;
+  return (
+    geo.lng >= MAP_BOUNDS.west - 0.3 && geo.lng <= MAP_BOUNDS.east + 0.3 &&
+    geo.lat >= MAP_BOUNDS.south - 0.3 && geo.lat <= MAP_BOUNDS.north + 0.3
+  );
+}
+
+function guessArea(geo) {
+  if (!geo) return '其他';
+  let best = '其他';
+  let bestDist = Infinity;
+  for (const center of DISTRICT_CENTERS) {
+    const dx = (geo.lng - center.lng) * 0.7;
+    const dy = geo.lat - center.lat;
+    const dist = dx * dx + dy * dy;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = center.name;
+    }
+  }
+  return best;
+}
+
+function normalizeArea(value) {
+  return AREAS.includes(value) ? value : '';
+}
+
+/* ---------- 本地数据存取 ---------- */
+
+function normalizeStoredMarker(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = Number(raw.id);
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  const category = raw.category === 'food' || raw.category === 'fun' ? raw.category : null;
+  if (!Number.isFinite(id) || !name || !category) return null;
+  const geo = toGeo(raw);
+  if (!isGeoWithinMap(geo)) return null;
+  const marker = {
+    id: Math.round(id),
+    name,
+    note: typeof raw.note === 'string' ? raw.note : '',
+    category,
+    author: typeof raw.author === 'string' ? raw.author : '',
+    area: normalizeArea(raw.area),
+    lng: geo.lng,
+    lat: geo.lat,
+    createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
+  };
+  if (raw.localOnly === true) marker.localOnly = true;
+  return marker;
+}
 
 function loadMarkers() {
   let raw = null;
@@ -35,9 +152,13 @@ function loadMarkers() {
   }
   try {
     const parsed = JSON.parse(raw ?? '[]');
-    markers = Array.isArray(parsed)
-      ? parsed.filter((item) => item && Number.isFinite(Number(item.id)))
-      : [];
+    const list = Array.isArray(parsed) ? parsed.map(normalizeStoredMarker).filter(Boolean) : [];
+    const seen = new Set();
+    markers = list.filter((m) => {
+      if (seen.has(m.id)) return false;
+      seen.add(m.id);
+      return true;
+    });
   } catch {
     markers = [];
   }
@@ -82,155 +203,38 @@ function saveAuthor(author) {
   }
 }
 
-const map = L.map('map', {
-  crs: L.CRS.Simple,
-  center: [MAP_HEIGHT / 2, MAP_WIDTH / 2],
-  zoom: 0,
-  minZoom: -4,
-  maxZoom: 2,
-  zoomSnap: 0.25,
-  zoomDelta: 0.5,
-  wheelPxPerZoomLevel: 120,
-  maxBoundsViscosity: 1.0,
-});
-
-const bounds = L.latLngBounds([0, 0], [MAP_HEIGHT, MAP_WIDTH]);
-
-L.imageOverlay('assets/harbin-map.jpg', bounds, { alt: '哈尔滨市区地图' }).addTo(map);
-map.setMaxBounds(bounds);
-map.attributionControl.setPrefix(false);
-map.attributionControl.addAttribution('地图数据 © 高德地图');
-
-const INITIAL_ZOOM_BONUS = 0.5;
-let viewInitialized = false;
-
-function syncViewToContainer() {
-  map.invalidateSize();
-  const size = map.getSize();
-  if (!size.x || !size.y) return;
-
-  const fitZoom = map.getBoundsZoom(bounds);
-  if (!Number.isFinite(fitZoom)) return;
-  map.setMinZoom(fitZoom);
-
-  if (!viewInitialized) {
-    const initialZoom = Math.min(map.getMaxZoom(), fitZoom + INITIAL_ZOOM_BONUS);
-    map.setView(bounds.getCenter(), initialZoom, { animate: false });
-    viewInitialized = true;
-  } else if (map.getZoom() < fitZoom) {
-    map.setView(bounds.getCenter(), fitZoom, { animate: false });
+function loadPendingEdits() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PENDING_EDITS_KEY) || '{}');
+    pendingEdits = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    pendingEdits = {};
   }
 }
 
-syncViewToContainer();
-new ResizeObserver(syncViewToContainer).observe(document.getElementById('map'));
-
-function xyToLatLng(x, y) {
-  return L.latLng(MAP_HEIGHT - y, x);
-}
-
-function latLngToXY(latlng) {
-  return { x: latlng.lng, y: MAP_HEIGHT - latlng.lat };
-}
-
-function pinIcon(category, isDraft = false) {
-  const cls = ['pin', category ? `pin-${category}` : '', isDraft ? 'pin-draft' : '']
-    .filter(Boolean)
-    .join(' ');
-  return L.divIcon({
-    className: 'pin-icon',
-    html: `<div class="${cls}"></div>`,
-    iconSize: [26, 26],
-    iconAnchor: [13, 31],
-    popupAnchor: [0, -36],
-  });
-}
-
-const markerLayers = new Map();
-
-function createInfoContent(marker, layer) {
-  const wrap = document.createElement('div');
-  wrap.className = 'marker-info';
-
-  const title = document.createElement('p');
-  title.className = 'marker-title';
-  title.textContent = marker.name;
-  wrap.appendChild(title);
-
-  const badge = document.createElement('span');
-  badge.className = `badge badge-${marker.category}`;
-  badge.textContent = CATEGORY_LABEL[marker.category] ?? marker.category;
-  wrap.appendChild(badge);
-
-  if (marker.author) {
-    const author = document.createElement('p');
-    author.className = 'marker-author';
-    author.textContent = `添加人：${marker.author}`;
-    wrap.appendChild(author);
-  }
-
-  if (marker.note) {
-    const note = document.createElement('p');
-    note.className = 'marker-note';
-    note.textContent = marker.note;
-    wrap.appendChild(note);
-  }
-
-  const actions = document.createElement('div');
-  actions.className = 'marker-actions';
-
-  const editBtn = document.createElement('button');
-  editBtn.type = 'button';
-  editBtn.className = 'link-btn link-edit';
-  editBtn.textContent = '编辑';
-  editBtn.addEventListener('click', (event) => {
-    event.stopPropagation();
-    openEditForm(marker, layer);
-  });
-
-  const deleteBtn = document.createElement('button');
-  deleteBtn.type = 'button';
-  deleteBtn.className = 'link-btn link-delete';
-  deleteBtn.textContent = '删除';
-  deleteBtn.addEventListener('click', (event) => {
-    event.stopPropagation();
-    confirmDelete(marker, layer);
-  });
-
-  actions.append(editBtn, deleteBtn);
-  wrap.appendChild(actions);
-
-  return wrap;
-}
-
-function addMarkerLayer(marker) {
-  const layer = L.marker(xyToLatLng(marker.x, marker.y), { icon: pinIcon(marker.category) }).addTo(map);
-  layer.bindPopup(createInfoContent(marker, layer));
-  markerLayers.set(Number(marker.id), layer);
-  return layer;
-}
-
-function removeMarkerLayer(id) {
-  const layer = markerLayers.get(Number(id));
-  if (layer) {
-    map.removeLayer(layer);
-    markerLayers.delete(Number(id));
+function savePendingEdits() {
+  try {
+    localStorage.setItem(PENDING_EDITS_KEY, JSON.stringify(pendingEdits));
+  } catch {
+    return;
   }
 }
 
-function renderMarkers() {
-  map.closePopup();
-  for (const layer of markerLayers.values()) map.removeLayer(layer);
-  markerLayers.clear();
-  for (const marker of markers) addMarkerLayer(marker);
+function loadMode() {
+  try {
+    const saved = localStorage.getItem(MODE_STORAGE_KEY);
+    mode = saved === 'contributor' ? 'contributor' : 'viewer';
+  } catch {
+    mode = 'viewer';
+  }
 }
 
-function showStatus(text, isError = false) {
-  const hint = document.getElementById('status-hint');
-  if (!hint) return;
-  hint.hidden = false;
-  hint.textContent = text;
-  hint.className = isError ? 'status-hint status-hint-error' : 'status-hint';
+function saveMode() {
+  try {
+    localStorage.setItem(MODE_STORAGE_KEY, mode);
+  } catch {
+    return;
+  }
 }
 
 function loadSyncBase() {
@@ -250,14 +254,724 @@ function saveSyncBase(remoteMarkers) {
   }
 }
 
+/* ---------- 状态提示与面板 ---------- */
+
+function showStatus(text, isError = false) {
+  const hint = document.getElementById('status-hint');
+  if (!hint) return;
+  hint.hidden = false;
+  hint.textContent = text;
+  hint.className = isError ? 'status-hint status-hint-error' : 'status-hint';
+  if (!panelOpen) setPanelOpen(true);
+}
+
+function clearStatus() {
+  const hint = document.getElementById('status-hint');
+  if (hint) hint.hidden = true;
+}
+
+function setPanelOpen(open) {
+  panelOpen = open;
+  const panel = document.getElementById('panel');
+  if (panel) panel.classList.toggle('collapsed', !open);
+  const toggleText = document.getElementById('panel-toggle-text');
+  if (toggleText) toggleText.textContent = open ? '收起' : '展开';
+  try {
+    localStorage.setItem(PANEL_STORAGE_KEY, open ? '1' : '0');
+  } catch {
+    return;
+  }
+}
+
+function updateModeUi() {
+  const viewerBtn = document.getElementById('mode-viewer');
+  const contributorBtn = document.getElementById('mode-contributor');
+  if (viewerBtn) viewerBtn.classList.toggle('active', mode === 'viewer');
+  if (contributorBtn) contributorBtn.classList.toggle('active', mode === 'contributor');
+  const badge = document.getElementById('mode-badge');
+  if (badge) {
+    badge.textContent = mode === 'contributor' ? '添加者' : '使用者';
+    badge.className = mode === 'contributor' ? 'mode-badge contributor' : 'mode-badge';
+  }
+  const hint = document.getElementById('panel-hint');
+  if (hint) {
+    hint.textContent =
+      mode === 'contributor'
+        ? '点击地图添加标记；可编辑/删除自己的草稿，已发布标记可提交修改建议'
+        : '当前为使用者模式（只读）：可浏览、筛选、同步内容';
+  }
+  const exportBtn = document.getElementById('export-btn');
+  if (exportBtn) exportBtn.hidden = mode !== 'contributor';
+}
+
+/* ---------- 底部弹层 ---------- */
+
+function openSheet(contentNode) {
+  const overlay = document.getElementById('sheet-overlay');
+  const sheet = document.getElementById('sheet');
+  sheet.textContent = '';
+  sheet.appendChild(contentNode);
+  overlay.hidden = false;
+}
+
+function closeSheet() {
+  const overlay = document.getElementById('sheet-overlay');
+  const sheet = document.getElementById('sheet');
+  if (overlay) overlay.hidden = true;
+  if (sheet) sheet.textContent = '';
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function createSheetHead(title) {
+  const head = el('div', 'sheet-head');
+  head.appendChild(el('h2', 'sheet-title', title));
+  const closeBtn = el('button', 'sheet-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', closeSheet);
+  head.appendChild(closeBtn);
+  return head;
+}
+
+function findMarker(id) {
+  return markers.find((m) => Number(m.id) === Number(id)) || null;
+}
+
+function matchesAreaFilter(marker) {
+  if (selectedArea === '全部') return true;
+  if (selectedArea === '未分区') return !AREAS.includes(marker.area);
+  return marker.area === selectedArea;
+}
+
+/* ---------- 地图后端 ---------- */
+
+function loadAmapScript(config) {
+  return new Promise((resolve, reject) => {
+    if (window.AMap && window.AMap.Map) return resolve();
+    window._AMapSecurityConfig = { securityJsCode: config.securityJsCode };
+    const script = document.createElement('script');
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(config.key)}&plugin=AMap.Geocoder`;
+    script.async = true;
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      script.remove();
+      reject(new Error('AMap load timeout'));
+    }, 8000);
+    script.onload = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (window.AMap && window.AMap.Map) resolve();
+      else reject(new Error('AMap unavailable'));
+    };
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('AMap load error'));
+    };
+    document.head.appendChild(script);
+  });
+}
+
+function createAmapBackend() {
+  const amap = new AMap.Map('map', {
+    zoom: 13.2,
+    center: AMAP_CENTER,
+    viewMode: '2D',
+    resizeEnable: true,
+    mapStyle: 'amap://styles/normal',
+  });
+  const markerObjs = new Map();
+  let clickHandler = null;
+  let markerClickHandler = null;
+  amap.on('click', (event) => {
+    if (!clickHandler) return;
+    const lnglat = event.lnglat;
+    clickHandler({ lng: round6(lnglat.getLng()), lat: round6(lnglat.getLat()) });
+  });
+  let geocoder = null;
+  try {
+    geocoder = new AMap.Geocoder({ radius: 500, extensions: 'base' });
+  } catch {
+    geocoder = null;
+  }
+  return {
+    kind: 'amap',
+    setMarkers(list, onMarkerClick) {
+      markerClickHandler = onMarkerClick;
+      amap.clearMap();
+      markerObjs.clear();
+      for (const marker of list) {
+        const content = `<div class="pin-wrap"><div class="pin pin-${marker.category}"></div></div>`;
+        const amapMarker = new AMap.Marker({
+          position: [marker.lng, marker.lat],
+          content,
+          anchor: 'bottom-center',
+          title: marker.name,
+          zIndex: 120,
+        });
+        amapMarker.on('click', () => {
+          if (markerClickHandler) markerClickHandler(marker);
+        });
+        amap.add(amapMarker);
+        markerObjs.set(Number(marker.id), amapMarker);
+      }
+    },
+    onMapClick(handler) {
+      clickHandler = handler;
+    },
+    reverseGeocode(geo) {
+      return new Promise((resolve) => {
+        if (!geocoder) return resolve(null);
+        try {
+          geocoder.getAddress([geo.lng, geo.lat], (status, result) => {
+            if (status === 'complete' && result && result.regeocode && result.regeocode.addressComponent) {
+              const component = result.regeocode.addressComponent;
+              const district = component.district || '';
+              if (AREAS.includes(district)) return resolve(district);
+              const city = component.city || '';
+              if (AREAS.includes(city)) return resolve(city);
+              if (district && !AREAS.includes(district)) return resolve('其他');
+            }
+            resolve(null);
+          });
+        } catch {
+          resolve(null);
+        }
+      });
+    },
+  };
+}
+
+function createLeafletBackend() {
+  const bounds = L.latLngBounds([MAP_BOUNDS.south, MAP_BOUNDS.west], [MAP_BOUNDS.north, MAP_BOUNDS.east]);
+  const map = L.map('map', {
+    center: [AMAP_CENTER[1], AMAP_CENTER[0]],
+    zoom: 13,
+    minZoom: 11,
+    maxZoom: 17,
+    zoomSnap: 0.25,
+    maxBounds: bounds.pad(0.2),
+    maxBoundsViscosity: 0.8,
+  });
+  L.imageOverlay('assets/harbin-map.jpg', bounds, { alt: '哈尔滨离线地图' }).addTo(map);
+  map.attributionControl.setPrefix(false);
+  map.attributionControl.addAttribution('离线底图 © 高德地图');
+
+  let initialized = false;
+  function syncView() {
+    map.invalidateSize();
+    const size = map.getSize();
+    if (!size.x || !size.y) return;
+    const fitZoom = map.getBoundsZoom(bounds);
+    if (!Number.isFinite(fitZoom)) return;
+    map.setMinZoom(fitZoom);
+    if (!initialized) {
+      const initialZoom = Math.min(map.getMaxZoom(), fitZoom + 1);
+      map.setView([AMAP_CENTER[1], AMAP_CENTER[0]], initialZoom, { animate: false });
+      initialized = true;
+    } else if (map.getZoom() < fitZoom) {
+      map.setView(map.getCenter(), fitZoom, { animate: false });
+    }
+  }
+  syncView();
+  new ResizeObserver(syncView).observe(document.getElementById('map'));
+
+  const layers = new Map();
+  let clickHandler = null;
+  let markerClickHandler = null;
+  map.on('click', (event) => {
+    if (!clickHandler) return;
+    clickHandler({ lng: round6(event.latlng.lng), lat: round6(event.latlng.lat) });
+  });
+  return {
+    kind: 'leaflet',
+    setMarkers(list, onMarkerClick) {
+      markerClickHandler = onMarkerClick;
+      for (const layer of layers.values()) map.removeLayer(layer);
+      layers.clear();
+      for (const marker of list) {
+        const icon = L.divIcon({
+          className: 'pin-icon',
+          html: `<div class="pin pin-${marker.category}"></div>`,
+          iconSize: [26, 26],
+          iconAnchor: [13, 31],
+        });
+        const layer = L.marker([marker.lat, marker.lng], { icon }).addTo(map);
+        layer.on('click', () => {
+          if (markerClickHandler) markerClickHandler(marker);
+        });
+        layers.set(Number(marker.id), layer);
+      }
+    },
+    onMapClick(handler) {
+      clickHandler = handler;
+    },
+    reverseGeocode() {
+      return Promise.resolve(null);
+    },
+  };
+}
+
+async function initMapBackend() {
+  const config = window.__AMAP_CONFIG__;
+  if (config && typeof config.key === 'string' && config.key && typeof config.securityJsCode === 'string' && config.securityJsCode) {
+    try {
+      await loadAmapScript(config);
+      mapBackend = createAmapBackend();
+      return;
+    } catch {
+      mapBackend = null;
+    }
+  }
+  mapBackend = createLeafletBackend();
+  showStatus('未获取到高德在线地图，当前使用离线底图');
+}
+
+/* ---------- 标记渲染与区域筛选 ---------- */
+
+function renderAreaFilters() {
+  const container = document.getElementById('area-filter');
+  if (!container) return;
+  const counts = new Map();
+  for (const marker of markers) {
+    const key = AREAS.includes(marker.area) ? marker.area : '未分区';
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const options = [{ name: '全部', count: markers.length }];
+  for (const area of AREAS) {
+    if (counts.has(area)) options.push({ name: area, count: counts.get(area) });
+  }
+  if (counts.has('未分区')) options.push({ name: '未分区', count: counts.get('未分区') });
+  if (!options.some((o) => o.name === selectedArea)) selectedArea = '全部';
+
+  container.textContent = '';
+  for (const option of options) {
+    const chip = el('button', option.name === selectedArea ? 'chip active' : 'chip', `${option.name} ${option.count}`);
+    chip.type = 'button';
+    chip.addEventListener('click', () => {
+      selectedArea = option.name;
+      renderMarkers();
+    });
+    container.appendChild(chip);
+  }
+}
+
+function visibleMarkers() {
+  return markers.filter(matchesAreaFilter);
+}
+
+function renderMarkers() {
+  renderAreaFilters();
+  if (!mapBackend) return;
+  mapBackend.setMarkers(visibleMarkers(), (marker) => openInfoSheet(Number(marker.id)));
+}
+
+/* ---------- 弹层：信息 / 表单 / 确认 ---------- */
+
+function openInfoSheet(markerId) {
+  const marker = findMarker(markerId);
+  if (!marker) return;
+
+  const wrap = el('div', 'marker-info');
+  wrap.appendChild(createSheetHead('标记详情'));
+
+  wrap.appendChild(el('p', 'info-title', marker.name));
+
+  const tags = el('div', 'info-tags');
+  tags.appendChild(el('span', `badge badge-${marker.category}`, CATEGORY_LABEL[marker.category] ?? marker.category));
+  if (marker.localOnly) tags.appendChild(el('span', 'tag tag-draft', '草稿 · 未提交'));
+  if (pendingEdits[String(marker.id)]) tags.appendChild(el('span', 'tag tag-review', '待审核修改建议'));
+  if (!marker.localOnly) tags.appendChild(el('span', 'tag', '已发布'));
+  wrap.appendChild(tags);
+
+  const areaLine = el('p', 'info-meta');
+  areaLine.append(el('span', 'meta-label', '区域：'), marker.area || '未分区');
+  wrap.appendChild(areaLine);
+
+  const authorLine = el('p', 'info-meta');
+  authorLine.append(el('span', 'meta-label', '添加人：'), marker.author || '未填写');
+  wrap.appendChild(authorLine);
+
+  if (marker.note) {
+    wrap.appendChild(el('p', 'info-note', marker.note));
+  }
+
+  const actions = el('div', 'sheet-actions');
+  if (mode === 'contributor') {
+    if (marker.localOnly) {
+      const editBtn = el('button', 'btn btn-secondary', '编辑');
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => openEditDraftSheet(marker.id));
+      const deleteBtn = el('button', 'btn btn-danger', '删除');
+      deleteBtn.type = 'button';
+      deleteBtn.addEventListener('click', () => openDeleteConfirmSheet(marker.id));
+      actions.append(editBtn, deleteBtn);
+    } else {
+      const suggestBtn = el('button', 'btn btn-primary', pendingEdits[String(marker.id)] ? '编辑修改建议' : '提交修改建议');
+      suggestBtn.type = 'button';
+      suggestBtn.addEventListener('click', () => openSuggestionSheet(marker.id));
+      actions.appendChild(suggestBtn);
+    }
+  } else {
+    const closeBtn = el('button', 'btn btn-cancel', '关闭');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', closeSheet);
+    actions.appendChild(closeBtn);
+  }
+  wrap.appendChild(actions);
+  openSheet(wrap);
+}
+
+function buildFormSheet({ title, initial = {}, submitText = '保存', onSubmit }) {
+  const wrap = el('div', 'marker-form');
+  wrap.appendChild(createSheetHead(title));
+
+  const form = el('form');
+  form.noValidate = true;
+
+  const nameField = el('div', 'field');
+  const nameLabel = el('label', '', '名称');
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.name = 'name';
+  nameInput.maxLength = 40;
+  nameInput.placeholder = '例如：老厨家锅包肉';
+  nameInput.value = initial.name || '';
+  nameField.append(nameLabel, nameInput);
+  form.appendChild(nameField);
+
+  const categoryField = el('div', 'field');
+  categoryField.appendChild(el('span', 'field-label', '分类'));
+  const categoryGroup = el('div', 'category-group');
+  for (const value of ['food', 'fun']) {
+    const option = el('label', 'category-option');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'category';
+    input.value = value;
+    input.checked = (initial.category || 'food') === value;
+    option.append(input, el('span', '', CATEGORY_LABEL[value]));
+    categoryGroup.appendChild(option);
+  }
+  categoryField.appendChild(categoryGroup);
+  form.appendChild(categoryField);
+
+  const areaField = el('div', 'field');
+  areaField.appendChild(el('label', '', '区域'));
+  const areaSelect = document.createElement('select');
+  areaSelect.name = 'area';
+  const emptyOption = document.createElement('option');
+  emptyOption.value = '';
+  emptyOption.textContent = '未选择';
+  areaSelect.appendChild(emptyOption);
+  for (const area of AREAS) {
+    const option = document.createElement('option');
+    option.value = area;
+    option.textContent = area;
+    areaSelect.appendChild(option);
+  }
+  areaSelect.value = AREAS.includes(initial.area) ? initial.area : '';
+  areaField.appendChild(areaSelect);
+  form.appendChild(areaField);
+
+  const authorField = el('div', 'field');
+  authorField.appendChild(el('label', '', '添加人'));
+  const authorInput = document.createElement('input');
+  authorInput.type = 'text';
+  authorInput.name = 'author';
+  authorInput.maxLength = 20;
+  authorInput.placeholder = '填写你的姓名（选填）';
+  authorInput.value = initial.author || '';
+  authorField.appendChild(authorInput);
+  form.appendChild(authorField);
+
+  const noteField = el('div', 'field');
+  noteField.appendChild(el('label', '', '备注'));
+  const noteInput = document.createElement('textarea');
+  noteInput.name = 'note';
+  noteInput.rows = 3;
+  noteInput.maxLength = 200;
+  noteInput.placeholder = '推荐菜、人均、营业时间……（选填）';
+  noteInput.value = initial.note || '';
+  noteField.appendChild(noteInput);
+  form.appendChild(noteField);
+
+  const errorEl = el('p', 'form-error', '');
+  errorEl.hidden = true;
+  form.appendChild(errorEl);
+
+  const actions = el('div', 'sheet-actions');
+  const cancelBtn = el('button', 'btn btn-cancel', '取消');
+  cancelBtn.type = 'button';
+  cancelBtn.addEventListener('click', closeSheet);
+  const saveBtn = el('button', 'btn btn-primary', submitText);
+  saveBtn.type = 'submit';
+  actions.append(cancelBtn, saveBtn);
+  form.appendChild(actions);
+  wrap.appendChild(form);
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    errorEl.hidden = true;
+    const name = nameInput.value.trim();
+    if (!name) {
+      errorEl.textContent = '请填写地点名称';
+      errorEl.hidden = false;
+      nameInput.focus();
+      return;
+    }
+    const category = form.querySelector('input[name="category"]:checked').value;
+    const payload = {
+      name,
+      category,
+      area: normalizeArea(areaSelect.value),
+      author: authorInput.value.trim(),
+      note: noteInput.value.trim(),
+    };
+    saveBtn.disabled = true;
+    saveBtn.textContent = '保存中…';
+    try {
+      await onSubmit(payload);
+    } catch (err) {
+      errorEl.textContent = (err && err.message) || '保存失败，请重试';
+      errorEl.hidden = false;
+      saveBtn.disabled = false;
+      saveBtn.textContent = submitText;
+    }
+  });
+
+  return { element: wrap, areaSelect };
+}
+
+function openAddSheet(geo) {
+  const initialArea = guessArea(geo);
+  let areaTouched = false;
+  const { element, areaSelect } = buildFormSheet({
+    title: '添加标记',
+    initial: { area: initialArea, author: loadAuthor(), category: 'food' },
+    submitText: '保存标记',
+    onSubmit: async (payload) => {
+      if (!payload.area) payload.area = normalizeArea(areaSelect.value) || guessArea(geo);
+      const created = {
+        id: nextId(),
+        ...payload,
+        lng: geo.lng,
+        lat: geo.lat,
+        createdAt: new Date().toISOString(),
+        localOnly: true,
+      };
+      if (!created.area) created.area = guessArea(geo);
+      if (!commit(markers.concat([created]))) throw new Error('保存失败，请重试');
+      saveAuthor(payload.author);
+      closeSheet();
+      renderMarkers();
+      showStatus('已添加标记（草稿），点击「提交给管理员」发给管理员审核');
+    },
+  });
+  areaSelect.addEventListener('change', () => {
+    areaTouched = true;
+  });
+  openSheet(element);
+  if (mapBackend && typeof mapBackend.reverseGeocode === 'function') {
+    mapBackend
+      .reverseGeocode(geo)
+      .then((area) => {
+        if (!areaTouched && AREAS.includes(area) && areaSelect.value !== area) {
+          areaSelect.value = area;
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+function openEditDraftSheet(markerId) {
+  const marker = findMarker(markerId);
+  if (!marker || !marker.localOnly) return;
+  const { element } = buildFormSheet({
+    title: '编辑草稿标记',
+    initial: marker,
+    submitText: '保存修改',
+    onSubmit: async (payload) => {
+      const nextList = markers.map((m) => (Number(m.id) === Number(marker.id) ? { ...m, ...payload } : m));
+      if (!commit(nextList)) throw new Error('保存失败，请重试');
+      closeSheet();
+      renderMarkers();
+      showStatus('草稿标记已更新');
+    },
+  });
+  openSheet(element);
+}
+
+function openSuggestionSheet(markerId) {
+  const marker = findMarker(markerId);
+  if (!marker || marker.localOnly) return;
+  const existing = pendingEdits[String(marker.id)] || {};
+  const { element } = buildFormSheet({
+    title: '提交修改建议',
+    initial: { ...marker, ...existing },
+    submitText: '保存建议',
+    onSubmit: async (payload) => {
+      pendingEdits[String(marker.id)] = payload;
+      savePendingEdits();
+      saveAuthor(payload.author);
+      closeSheet();
+      renderMarkers();
+      showStatus('修改建议已保存，点击「提交给管理员」发给管理员审核');
+    },
+  });
+  openSheet(element);
+}
+
+function openDeleteConfirmSheet(markerId) {
+  const marker = findMarker(markerId);
+  if (!marker || !marker.localOnly) return;
+  const wrap = el('div', 'confirm-box');
+  wrap.appendChild(createSheetHead('删除草稿'));
+  wrap.appendChild(el('p', 'confirm-text', `确定删除草稿「${marker.name}」吗？删除后不可恢复。`));
+  const actions = el('div', 'sheet-actions');
+  const cancelBtn = el('button', 'btn btn-cancel', '取消');
+  cancelBtn.type = 'button';
+  cancelBtn.addEventListener('click', closeSheet);
+  const deleteBtn = el('button', 'btn btn-danger', '删除');
+  deleteBtn.type = 'button';
+  deleteBtn.addEventListener('click', () => {
+    const nextList = markers.filter((m) => Number(m.id) !== Number(marker.id));
+    if (!commit(nextList)) {
+      showStatus('删除失败，请重试', true);
+      return;
+    }
+    closeSheet();
+    renderMarkers();
+    showStatus('草稿标记已删除');
+  });
+  actions.append(cancelBtn, deleteBtn);
+  wrap.appendChild(actions);
+  openSheet(wrap);
+}
+
+function openConfirmSheet({ title, message, confirmText = '确定', danger = false, onConfirm }) {
+  const wrap = el('div', 'confirm-box');
+  wrap.appendChild(createSheetHead(title));
+  wrap.appendChild(el('p', 'confirm-text', message));
+  const actions = el('div', 'sheet-actions');
+  const cancelBtn = el('button', 'btn btn-cancel', '取消');
+  cancelBtn.type = 'button';
+  cancelBtn.addEventListener('click', closeSheet);
+  const confirmBtn = el('button', danger ? 'btn btn-danger' : 'btn btn-primary', confirmText);
+  confirmBtn.type = 'button';
+  confirmBtn.addEventListener('click', () => {
+    closeSheet();
+    onConfirm();
+  });
+  actions.append(cancelBtn, confirmBtn);
+  wrap.appendChild(actions);
+  openSheet(wrap);
+}
+
+/* ---------- 模式切换 ---------- */
+
+function applyMode(nextMode) {
+  mode = nextMode;
+  saveMode();
+  updateModeUi();
+  closeSheet();
+  renderMarkers();
+  showStatus(mode === 'contributor' ? '已切换到添加者模式：可添加标记、管理自己的草稿' : '已切换到使用者模式（只读）');
+}
+
+function requestModeChange(nextMode) {
+  if (mode === nextMode) return;
+  if (nextMode === 'contributor') {
+    openConfirmSheet({
+      title: '切换到添加者模式',
+      message: '添加者模式可以在地图上添加标记、编辑和删除自己的未提交草稿；管理员已发布的标记为只读，可提交修改建议。确定切换吗？',
+      confirmText: '切换为添加者',
+      onConfirm: () => applyMode('contributor'),
+    });
+  } else {
+    applyMode('viewer');
+  }
+}
+
+/* ---------- 导出提交 ---------- */
+
+function formatStamp(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+function buildSubmissionMarkers() {
+  return markers.map((marker) => {
+    const base = {
+      id: Number(marker.id),
+      name: marker.name,
+      note: marker.note || '',
+      category: marker.category,
+      author: marker.author || '',
+      area: marker.area || '',
+      lng: marker.lng,
+      lat: marker.lat,
+      createdAt: marker.createdAt,
+    };
+    const edit = pendingEdits[String(marker.id)];
+    return edit ? { ...base, ...edit } : base;
+  });
+}
+
+function exportSubmission() {
+  if (mode !== 'contributor') {
+    showStatus('请先切换到添加者模式再提交', true);
+    return;
+  }
+  const author = loadAuthor() || '匿名';
+  const safeAuthor = author.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20) || '匿名';
+  const fileName = `提交-${safeAuthor}-${formatStamp(new Date())}.json`;
+  const json = JSON.stringify(buildSubmissionMarkers(), null, 2) + '\n';
+
+  if (bridge) {
+    let message = '';
+    try {
+      message = bridge.exportSubmission(json, fileName) || '';
+    } catch {
+      message = '';
+    }
+    if (message) showStatus(message);
+    else showStatus(`已生成提交文件：${fileName}，请在微信/QQ 中通过「文件」发送给管理员`);
+    return;
+  }
+
+  const blob = new Blob([json], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = fileName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  showStatus(`已导出提交文件：${fileName}`);
+}
+
+/* ---------- 同步最新内容 ---------- */
+
 function sameFields(a, b) {
+  const ga = toGeo(a);
+  const gb = toGeo(b);
   return (
     (a.name || '') === (b.name || '') &&
     (a.note || '') === (b.note || '') &&
     a.category === b.category &&
     (a.author || '') === (b.author || '') &&
-    Math.round(Number(a.x)) === Math.round(Number(b.x)) &&
-    Math.round(Number(a.y)) === Math.round(Number(b.y))
+    normalizeArea(a.area) === normalizeArea(b.area) &&
+    !!ga && !!gb &&
+    Math.abs(ga.lng - gb.lng) <= 0.00003 &&
+    Math.abs(ga.lat - gb.lat) <= 0.00003
   );
 }
 
@@ -266,32 +980,12 @@ function sanitizeRemoteMarkers(list) {
   const out = [];
   const seen = new Set();
   for (const raw of list) {
-    if (!raw || typeof raw !== 'object') continue;
-    const id = Number(raw.id);
-    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-    const category = raw.category === 'food' || raw.category === 'fun' ? raw.category : null;
-    const x = Number(raw.x);
-    const y = Number(raw.y);
-    if (
-      !Number.isFinite(id) || !name || !category ||
-      !Number.isFinite(x) || !Number.isFinite(y) ||
-      x < 0 || y < 0 || x > MAP_WIDTH || y > MAP_HEIGHT
-    ) {
-      continue;
-    }
-    const entry = {
-      id: Math.round(id),
-      name,
-      note: typeof raw.note === 'string' ? raw.note : '',
-      category,
-      author: typeof raw.author === 'string' ? raw.author : '',
-      x: Math.round(x),
-      y: Math.round(y),
-      createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
-    };
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
-    out.push(entry);
+    const marker = normalizeStoredMarker(raw);
+    if (!marker) continue;
+    delete marker.localOnly;
+    if (seen.has(marker.id)) continue;
+    seen.add(marker.id);
+    out.push(marker);
   }
   return out;
 }
@@ -304,28 +998,45 @@ function mergeRemote(localList, remoteList, baseList) {
   let updated = 0;
   let removed = 0;
   let keptLocal = 0;
-  let localOnly = 0;
-
-  for (const localMarker of localList) {
-    const id = Number(localMarker.id);
-    if (baseById.has(id)) continue;
-    const remoteSame = remoteById.get(id);
-    if (!remoteSame || !sameFields(localMarker, remoteSame)) localOnly++;
-  }
+  let approved = 0;
 
   for (const remoteMarker of remoteList) {
     const id = Number(remoteMarker.id);
-    const index = result.findIndex((m) => Number(m.id) === id);
+    let index = result.findIndex((m) => Number(m.id) === id);
     if (index === -1) {
+      const draftIndex = result.findIndex((m) => m.localOnly === true && sameFields(m, remoteMarker));
+      if (draftIndex !== -1) {
+        const draft = result[draftIndex];
+        delete draft.localOnly;
+        Object.assign(draft, {
+          id: remoteMarker.id,
+          name: remoteMarker.name,
+          note: remoteMarker.note,
+          category: remoteMarker.category,
+          author: remoteMarker.author,
+          area: remoteMarker.area,
+          lng: remoteMarker.lng,
+          lat: remoteMarker.lat,
+        });
+        approved++;
+        continue;
+      }
       result.push({ ...remoteMarker });
       added++;
       continue;
     }
+
     const localMarker = result[index];
-    if (sameFields(localMarker, remoteMarker)) continue;
+    if (sameFields(localMarker, remoteMarker)) {
+      if (localMarker.localOnly) {
+        delete localMarker.localOnly;
+        approved++;
+      }
+      continue;
+    }
 
     const baseMarker = baseById.get(id);
-    if (!baseMarker) {
+    if (localMarker.localOnly || !baseMarker) {
       const maxId = result.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0);
       result.push({ ...remoteMarker, id: maxId + 1 });
       added++;
@@ -337,8 +1048,9 @@ function mergeRemote(localList, remoteList, baseList) {
         note: remoteMarker.note,
         category: remoteMarker.category,
         author: remoteMarker.author,
-        x: remoteMarker.x,
-        y: remoteMarker.y,
+        area: remoteMarker.area,
+        lng: remoteMarker.lng,
+        lat: remoteMarker.lat,
       });
       updated++;
     }
@@ -348,6 +1060,7 @@ function mergeRemote(localList, remoteList, baseList) {
     if (remoteById.has(id)) continue;
     const index = result.findIndex((m) => Number(m.id) === id);
     if (index === -1) continue;
+    if (result[index].localOnly === true) continue;
     if (sameFields(result[index], baseMarker)) {
       result.splice(index, 1);
       removed++;
@@ -356,7 +1069,19 @@ function mergeRemote(localList, remoteList, baseList) {
     }
   }
 
-  return { markers: result, added, updated, removed, keptLocal, localOnly };
+  const localOnlyCount = result.filter((m) => m.localOnly === true).length;
+  return { markers: result, added, updated, removed, keptLocal, localOnly: localOnlyCount, approved };
+}
+
+function suggestionMatches(edit, remoteMarker) {
+  if (!edit || !remoteMarker) return false;
+  return (
+    (edit.name || '') === (remoteMarker.name || '') &&
+    (edit.category || '') === (remoteMarker.category || '') &&
+    (edit.author || '') === (remoteMarker.author || '') &&
+    (edit.note || '') === (remoteMarker.note || '') &&
+    normalizeArea(edit.area) === normalizeArea(remoteMarker.area)
+  );
 }
 
 function requestRemoteMarkers() {
@@ -419,10 +1144,30 @@ async function syncFromRemote() {
 
     const base = loadSyncBase();
     const merge = mergeRemote(markers, remoteMarkers, base);
+
+    let clearedSuggestions = 0;
+    for (const key of Object.keys(pendingEdits)) {
+      const remoteMarker = remoteMarkers.find((m) => String(m.id) === key);
+      if (!remoteMarker) {
+        if (!merge.markers.some((m) => String(m.id) === key)) {
+          delete pendingEdits[key];
+          clearedSuggestions++;
+        }
+        continue;
+      }
+      if (suggestionMatches(pendingEdits[key], remoteMarker)) {
+        delete pendingEdits[key];
+        clearedSuggestions++;
+      }
+    }
+    savePendingEdits();
+
     const summary = [];
     if (merge.added) summary.push(`新增 ${merge.added}`);
     if (merge.updated) summary.push(`更新 ${merge.updated}`);
     if (merge.removed) summary.push(`删除 ${merge.removed}`);
+    if (merge.approved) summary.push(`本地草稿通过审核 ${merge.approved}`);
+    if (clearedSuggestions) summary.push(`修改建议已通过 ${clearedSuggestions}`);
 
     if (!summary.length) {
       saveSyncBase(remoteMarkers);
@@ -448,252 +1193,57 @@ async function syncFromRemote() {
   }
 }
 
-function formatStamp(date) {
-  const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+/* ---------- 初始化 ---------- */
+
+function bindPanelEvents() {
+  document.getElementById('panel-toggle').addEventListener('click', () => setPanelOpen(!panelOpen));
+  document.getElementById('mode-viewer').addEventListener('click', () => requestModeChange('viewer'));
+  document.getElementById('mode-contributor').addEventListener('click', () => requestModeChange('contributor'));
+  document.getElementById('sync-btn').addEventListener('click', syncFromRemote);
+  document.getElementById('export-btn').addEventListener('click', exportSubmission);
+  const overlay = document.getElementById('sheet-overlay');
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) closeSheet();
+  });
 }
 
-function exportSubmission() {
-  const author = loadAuthor() || '匿名';
-  const safeAuthor = author.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20) || '匿名';
-  const fileName = `提交-${safeAuthor}-${formatStamp(new Date())}.json`;
-  const json = JSON.stringify(markers, null, 2) + '\n';
+async function init() {
+  loadMarkers();
+  loadPendingEdits();
+  loadMode();
 
-  if (bridge) {
-    let message = '';
-    try {
-      message = bridge.exportSubmission(json, fileName) || '';
-    } catch {
-      message = '';
+  let cleaned = false;
+  for (const key of Object.keys(pendingEdits)) {
+    if (!markers.some((m) => String(m.id) === key)) {
+      delete pendingEdits[key];
+      cleaned = true;
     }
-    if (message) {
-      showStatus(message);
-    } else {
-      showStatus(`已生成提交文件：${fileName}，请在微信/QQ 中通过「文件」发送给管理员`);
-    }
-    return;
   }
+  if (cleaned) savePendingEdits();
 
-  const blob = new Blob([json], { type: 'application/json' });
-  const link = document.createElement('a');
-  link.href = URL.createObjectURL(blob);
-  link.download = fileName;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  showStatus(`已导出提交文件：${fileName}`);
-}
-
-function buildForm({ initial = {}, submitText = '保存标记', onSubmit, onCancel }) {
-  const template = document.getElementById('form-template');
-  const form = template.content.firstElementChild.cloneNode(true);
-  const errorEl = form.querySelector('.form-error');
-  const saveBtn = form.querySelector('.btn-save');
-  const nameInput = form.querySelector('input[name="name"]');
-  const authorInput = form.querySelector('input[name="author"]');
-  const noteInput = form.querySelector('textarea[name="note"]');
-
-  if (initial.name) nameInput.value = initial.name;
-  if (initial.category) {
-    const radio = form.querySelector(`input[name="category"][value="${initial.category}"]`);
-    if (radio) radio.checked = true;
+  let storedPanel = null;
+  try {
+    storedPanel = localStorage.getItem(PANEL_STORAGE_KEY);
+  } catch {
+    storedPanel = null;
   }
-  if (initial.author) authorInput.value = initial.author;
-  if (initial.note) noteInput.value = initial.note;
+  panelOpen = storedPanel === '1';
+  const panel = document.getElementById('panel');
+  if (panel) panel.classList.toggle('collapsed', !panelOpen);
+  const toggleText = document.getElementById('panel-toggle-text');
+  if (toggleText) toggleText.textContent = panelOpen ? '收起' : '展开';
 
-  saveBtn.textContent = submitText;
-
-  form.querySelector('.btn-cancel').addEventListener('click', () => onCancel());
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    errorEl.hidden = true;
-
-    const name = nameInput.value.trim();
-    if (!name) {
-      errorEl.textContent = '请填写地点名称';
-      errorEl.hidden = false;
-      nameInput.focus();
+  bindPanelEvents();
+  updateModeUi();
+  await initMapBackend();
+  mapBackend.onMapClick((geo) => {
+    if (mode !== 'contributor') {
+      showStatus('当前为使用者模式（只读），切换到添加者模式后可添加标记');
       return;
     }
-
-    const category = form.querySelector('input[name="category"]:checked').value;
-    const author = authorInput.value.trim();
-    const note = noteInput.value.trim();
-
-    saveBtn.disabled = true;
-    saveBtn.textContent = '保存中…';
-    try {
-      await onSubmit({ name, category, author, note });
-    } catch (err) {
-      errorEl.textContent = err.message;
-      errorEl.hidden = false;
-      saveBtn.disabled = false;
-      saveBtn.textContent = submitText;
-    }
+    openAddSheet(geo);
   });
-
-  return { form, nameInput };
+  renderMarkers();
 }
 
-let draftMarker = null;
-
-function openAddForm(latlng) {
-  const draft = L.marker(latlng, { icon: pinIcon(null, true), interactive: false }).addTo(map);
-  draftMarker = draft;
-  let saved = false;
-
-  const popup = L.popup({
-    closeOnClick: true,
-    autoClose: true,
-    minWidth: 230,
-    maxWidth: 280,
-  }).setLatLng(latlng);
-
-  popup.on('remove', () => {
-    if (!saved) map.removeLayer(draft);
-    if (draftMarker === draft) draftMarker = null;
-  });
-
-  const { form, nameInput } = buildForm({
-    initial: { author: loadAuthor() },
-    onSubmit: async (payload) => {
-      const { x, y } = latLngToXY(latlng);
-      const created = {
-        id: nextId(),
-        name: payload.name,
-        note: payload.note,
-        category: payload.category,
-        author: payload.author,
-        x: Math.round(x),
-        y: Math.round(y),
-        createdAt: new Date().toISOString(),
-      };
-      if (!commit(markers.concat([created]))) throw new Error('保存失败，请重试');
-      saveAuthor(payload.author);
-      saved = true;
-      map.removeLayer(draft);
-      draftMarker = null;
-      map.closePopup(popup);
-      addMarkerLayer(created).openPopup();
-    },
-    onCancel: () => map.closePopup(popup),
-  });
-
-  popup.setContent(form).openOn(map);
-  setTimeout(() => nameInput.focus(), 60);
-}
-
-function openEditForm(marker, layer) {
-  map.closePopup();
-
-  const popup = L.popup({
-    closeOnClick: true,
-    autoClose: true,
-    minWidth: 230,
-    maxWidth: 280,
-  }).setLatLng(layer.getLatLng());
-
-  const { form, nameInput } = buildForm({
-    initial: marker,
-    submitText: '保存修改',
-    onSubmit: async (payload) => {
-      const updated = {
-        name: payload.name,
-        note: payload.note,
-        category: payload.category,
-        author: payload.author,
-      };
-      const nextList = markers.map((item) =>
-        Number(item.id) === Number(marker.id) ? { ...item, ...updated } : item
-      );
-      if (!commit(nextList)) throw new Error('保存失败，请重试');
-      saveAuthor(payload.author);
-      Object.assign(marker, updated);
-      layer.setIcon(pinIcon(marker.category));
-      layer.setPopupContent(createInfoContent(marker, layer));
-      map.closePopup(popup);
-      layer.openPopup();
-    },
-    onCancel: () => {
-      map.closePopup(popup);
-      layer.openPopup();
-    },
-  });
-
-  popup.setContent(form).openOn(map);
-  setTimeout(() => {
-    nameInput.focus();
-    nameInput.select();
-  }, 60);
-}
-
-function confirmDelete(marker, layer) {
-  const popup = layer.getPopup();
-  if (!popup) return;
-
-  const wrap = document.createElement('div');
-  wrap.className = 'confirm-box';
-
-  const text = document.createElement('p');
-  text.className = 'confirm-text';
-  text.textContent = `确定删除「${marker.name}」吗？`;
-
-  const errorEl = document.createElement('p');
-  errorEl.className = 'form-error';
-  errorEl.hidden = true;
-
-  const actions = document.createElement('div');
-  actions.className = 'actions';
-
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'btn btn-cancel';
-  cancelBtn.textContent = '取消';
-  cancelBtn.addEventListener('click', (event) => {
-    event.stopPropagation();
-    popup.setContent(createInfoContent(marker, layer));
-    popup.update();
-  });
-
-  const deleteBtn = document.createElement('button');
-  deleteBtn.type = 'button';
-  deleteBtn.className = 'btn btn-danger';
-  deleteBtn.textContent = '删除';
-  deleteBtn.addEventListener('click', async (event) => {
-    event.stopPropagation();
-    errorEl.hidden = true;
-    deleteBtn.disabled = true;
-    deleteBtn.textContent = '删除中…';
-    const nextList = markers.filter((item) => Number(item.id) !== Number(marker.id));
-    if (!commit(nextList)) {
-      errorEl.textContent = '删除失败，请重试';
-      errorEl.hidden = false;
-      deleteBtn.disabled = false;
-      deleteBtn.textContent = '删除';
-      popup.update();
-      return;
-    }
-    removeMarkerLayer(marker.id);
-    map.closePopup(popup);
-  });
-
-  actions.append(cancelBtn, deleteBtn);
-  wrap.append(text, errorEl, actions);
-  popup.setContent(wrap);
-  popup.update();
-}
-
-map.on('click', (event) => {
-  if (draftMarker) {
-    map.removeLayer(draftMarker);
-    draftMarker = null;
-  }
-  map.closePopup();
-  openAddForm(event.latlng);
-});
-
-document.getElementById('export-btn').addEventListener('click', exportSubmission);
-document.getElementById('sync-btn').addEventListener('click', syncFromRemote);
-
-loadMarkers();
-renderMarkers();
+init();

@@ -17,10 +17,95 @@ const GIT_TIMEOUT_MS = 90000;
 const FIELD_LABELS = {
   name: '名称',
   category: '分类',
+  area: '区域',
   author: '添加人',
   note: '备注',
   position: '位置',
 };
+
+const AREAS = ['道里区', '道外区', '南岗区', '香坊区', '松北区', '平房区', '呼兰区', '阿城区', '双城区', '其他'];
+const DISTRICT_CENTERS = [
+  { name: '道里区', lng: 126.575, lat: 45.755 },
+  { name: '道外区', lng: 126.675, lat: 45.788 },
+  { name: '南岗区', lng: 126.655, lat: 45.745 },
+  { name: '香坊区', lng: 126.695, lat: 45.715 },
+  { name: '松北区', lng: 126.575, lat: 45.805 },
+  { name: '平房区', lng: 126.635, lat: 45.605 },
+  { name: '呼兰区', lng: 126.60, lat: 45.89 },
+  { name: '阿城区', lng: 126.96, lat: 45.54 },
+  { name: '双城区', lng: 126.30, lat: 45.38 },
+];
+const MAP_WIDTH = 6912;
+const MAP_HEIGHT = 6912;
+const MAP_BOUNDS = {
+  north: 45.882360730184025,
+  south: 45.675482175606454,
+  west: 126.463623046875,
+  east: 126.76025390625,
+};
+
+function round6(value) {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+function mercY(lat) {
+  return Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360));
+}
+
+function invMercY(value) {
+  return (180 / Math.PI) * (2 * Math.atan(Math.exp(value)) - Math.PI / 2);
+}
+
+const MERC_N = mercY(MAP_BOUNDS.north);
+const MERC_S = mercY(MAP_BOUNDS.south);
+
+function pixelToGeo(x, y) {
+  const px = Number(x);
+  const py = Number(y);
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  const lng = MAP_BOUNDS.west + (px / MAP_WIDTH) * (MAP_BOUNDS.east - MAP_BOUNDS.west);
+  const m = MERC_N - (py / MAP_HEIGHT) * (MERC_N - MERC_S);
+  return { lng: round6(lng), lat: round6(invMercY(m)) };
+}
+
+function toGeo(marker) {
+  if (!marker || typeof marker !== 'object') return null;
+  const lng = Number(marker.lng);
+  const lat = Number(marker.lat);
+  if (Number.isFinite(lng) && Number.isFinite(lat)) return { lng: round6(lng), lat: round6(lat) };
+  if (Number.isFinite(Number(marker.x)) && Number.isFinite(Number(marker.y))) {
+    return pixelToGeo(marker.x, marker.y);
+  }
+  return null;
+}
+
+function isGeoWithinMap(geo) {
+  if (!geo) return false;
+  return (
+    geo.lng >= MAP_BOUNDS.west - 0.3 && geo.lng <= MAP_BOUNDS.east + 0.3 &&
+    geo.lat >= MAP_BOUNDS.south - 0.3 && geo.lat <= MAP_BOUNDS.north + 0.3
+  );
+}
+
+function normalizeArea(value) {
+  return AREAS.includes(value) ? value : '';
+}
+
+function guessArea(geo) {
+  if (!geo) return '其他';
+  let best = '其他';
+  let bestDist = Infinity;
+  for (const center of DISTRICT_CENTERS) {
+    const dx = (geo.lng - center.lng) * 0.7;
+    const dy = geo.lat - center.lat;
+    const dist = dx * dx + dy * dy;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = center.name;
+    }
+  }
+  return best;
+}
 
 let adminWindow = null;
 
@@ -139,14 +224,19 @@ function validateFields(payload) {
   const note = typeof data.note === 'string' ? data.note.trim() : '';
   const author = typeof data.author === 'string' ? data.author.trim() : '';
   const category = typeof data.category === 'string' ? data.category : '';
+  const area = typeof data.area === 'string' ? data.area.trim() : '';
 
   if (!name || name.length > 40) return { error: '名称不能为空，且不超过 40 个字' };
   if (!CATEGORIES.has(category)) return { error: '分类只能是「美食」或「好玩」' };
   if (author.length > 20) return { error: '添加人不能超过 20 个字' };
   if (note.length > 200) return { error: '备注不能超过 200 个字' };
+  if (data.area !== undefined && area !== '' && !AREAS.includes(area)) {
+    return { error: '区域不在可选范围内' };
+  }
 
   const fields = { name, note, category };
   if (data.author !== undefined) fields.author = author;
+  if (data.area !== undefined) fields.area = area;
   return fields;
 }
 
@@ -154,34 +244,40 @@ function validateMarker(payload) {
   const fields = validateFields(payload);
   if (fields.error) return fields;
 
-  const x = Number(payload?.x);
-  const y = Number(payload?.y);
-  const { width, height } = getMapSize();
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > width || y > height) {
+  const geo = toGeo(payload);
+  if (!isGeoWithinMap(geo)) {
     return { error: '标记位置不合法' };
   }
-  return { ...fields, x: Math.round(x), y: Math.round(y) };
+  return { ...fields, lng: geo.lng, lat: geo.lat };
 }
 
 function normalizeMarker(marker) {
-  const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  const geo = toGeo(marker) || { lng: 0, lat: 0 };
   return {
     name: typeof marker?.name === 'string' ? marker.name : '',
     category: typeof marker?.category === 'string' ? marker.category : '',
+    area: normalizeArea(marker?.area),
     author: typeof marker?.author === 'string' ? marker.author : '',
     note: typeof marker?.note === 'string' ? marker.note : '',
-    x: Math.round(num(marker?.x)),
-    y: Math.round(num(marker?.y)),
+    lng: round6(geo.lng),
+    lat: round6(geo.lat),
   };
 }
 
 function markerContentKey(marker) {
   const n = normalizeMarker(marker);
-  return JSON.stringify([n.name, n.category, n.author, n.note, n.x, n.y]);
+  return JSON.stringify([n.name, n.category, n.area, n.author, n.note, n.lng, n.lat]);
 }
 
 function sameContent(a, b) {
-  return markerContentKey(a) === markerContentKey(b);
+  const x = normalizeMarker(a);
+  const y = normalizeMarker(b);
+  const close = (p, q) => Math.abs(p - q) <= 0.00003;
+  return (
+    x.name === y.name && x.category === y.category && x.area === y.area &&
+    x.author === y.author && x.note === y.note &&
+    close(x.lng, y.lng) && close(x.lat, y.lat)
+  );
 }
 
 function categoryLabel(value) {
@@ -192,7 +288,8 @@ function categoryLabel(value) {
 
 function displayValue(field, marker) {
   if (field === 'category') return categoryLabel(marker.category);
-  if (field === 'position') return `(${marker.x}, ${marker.y})`;
+  if (field === 'area') return marker.area || '（未分区）';
+  if (field === 'position') return `${marker.lng.toFixed(5)}, ${marker.lat.toFixed(5)}`;
   if (field === 'author') return marker.author || '（未填写）';
   if (field === 'note') return marker.note || '（无）';
   return marker.name;
@@ -202,12 +299,12 @@ function diffFields(before, after) {
   const a = normalizeMarker(before);
   const b = normalizeMarker(after);
   const fields = [];
-  for (const field of ['name', 'category', 'author', 'note']) {
+  for (const field of ['name', 'category', 'area', 'author', 'note']) {
     if (a[field] !== b[field]) {
       fields.push({ field, label: FIELD_LABELS[field], before: displayValue(field, a), after: displayValue(field, b) });
     }
   }
-  if (a.x !== b.x || a.y !== b.y) {
+  if (Math.abs(a.lng - b.lng) > 0.00003 || Math.abs(a.lat - b.lat) > 0.00003) {
     fields.push({ field: 'position', label: FIELD_LABELS.position, before: displayValue('position', a), after: displayValue('position', b) });
   }
   return fields;
@@ -246,18 +343,28 @@ function buildSubmission(fileName, localMarkers) {
       invalidCount++;
       return;
     }
+    const submitId = Number(entry?.id);
+    if (Number.isFinite(submitId)) seenIds.add(submitId);
+    const existing = Number.isFinite(submitId) ? localById.get(submitId) : null;
+
+    const geo = { lng: checked.lng, lat: checked.lat };
+    let area;
+    if (checked.area !== undefined) {
+      area = checked.area || '';
+    } else {
+      area = existing ? normalizeArea(existing.area) : guessArea(geo);
+    }
+
     const submitted = {
       name: checked.name,
       note: checked.note,
       category: checked.category,
       author: checked.author ?? '',
-      x: checked.x,
-      y: checked.y,
+      area,
+      lng: checked.lng,
+      lat: checked.lat,
     };
-    const submitId = Number(entry?.id);
-    if (Number.isFinite(submitId)) seenIds.add(submitId);
 
-    const existing = Number.isFinite(submitId) ? localById.get(submitId) : null;
     if (existing) {
       if (!sameContent(existing, submitted)) {
         items.push({
@@ -392,28 +499,57 @@ ipcMain.handle('admin:approve', (event, payload) => {
         skipped++;
         continue;
       }
+      const geo = { lng: checked.lng, lat: checked.lat };
       const fields = {
         name: checked.name,
         note: checked.note,
         category: checked.category,
         author: checked.author ?? '',
-        x: checked.x,
-        y: checked.y,
+        lng: checked.lng,
+        lat: checked.lat,
       };
+      const area = checked.area !== undefined ? (checked.area || '') : null;
 
       if (item.type === 'update') {
         const id = Number(item.marker.id);
         const index = markers.findIndex((marker) => Number(marker.id) === id);
-        if (index === -1 || sameContent(markers[index], fields)) {
+        if (index === -1) {
           skipped++;
           continue;
         }
-        signatures.delete(markerContentKey(markers[index]));
-        markers[index] = { ...markers[index], ...fields };
-        signatures.add(markerContentKey(markers[index]));
+        const existing = markers[index];
+        const nextArea = area !== null ? area : normalizeArea(existing.area);
+        const nextMarker = {
+          id: Number(existing.id),
+          name: fields.name,
+          note: fields.note,
+          category: fields.category,
+          author: fields.author,
+          area: nextArea,
+          lng: fields.lng,
+          lat: fields.lat,
+          createdAt: typeof existing.createdAt === 'string' && existing.createdAt ? existing.createdAt : new Date().toISOString(),
+        };
+        if (sameContent(existing, nextMarker)) {
+          skipped++;
+          continue;
+        }
+        signatures.delete(markerContentKey(existing));
+        markers[index] = nextMarker;
+        signatures.add(markerContentKey(nextMarker));
         applied++;
       } else {
-        const sig = markerContentKey(fields);
+        const nextArea = area !== null && area !== '' ? area : guessArea(geo);
+        const nextMarker = {
+          name: fields.name,
+          note: fields.note,
+          category: fields.category,
+          author: fields.author,
+          area: nextArea,
+          lng: fields.lng,
+          lat: fields.lat,
+        };
+        const sig = markerContentKey(nextMarker);
         if (signatures.has(sig)) {
           skipped++;
           continue;
@@ -423,7 +559,7 @@ ipcMain.handle('admin:approve', (event, payload) => {
           typeof item.marker.createdAt === 'string' && item.marker.createdAt
             ? item.marker.createdAt
             : new Date().toISOString();
-        markers.push({ id: maxId + 1, ...fields, createdAt });
+        markers.push({ id: maxId + 1, ...nextMarker, createdAt });
         signatures.add(sig);
         applied++;
       }
