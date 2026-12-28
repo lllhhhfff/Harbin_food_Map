@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 
+const MUNICIPALITIES = { 北京市: '110000', 上海市: '310000', 天津市: '120000', 重庆市: '500000' };
 const AREAS = ['道里区', '道外区', '南岗区', '香坊区', '松北区', '平房区', '呼兰区', '阿城区', '双城区', '其他'];
 const DISTRICT_CENTERS = [
   { name: '道里区', lng: 126.575, lat: 45.755 },
@@ -71,11 +72,15 @@ function migrateFile(file) {
   const out = raw.map((marker) => {
     const geo = toGeo(marker);
     if (!geo) throw new Error(`标记 ${marker?.id} 缺少有效坐标`);
-    let area = AREAS.includes(marker.area) ? marker.area : '';
+    let area = typeof marker.area === 'string' ? marker.area.trim().slice(0, 20) : '';
     if (!area) {
       area = guessArea(geo);
       filledArea++;
     }
+    const city = typeof marker.city === 'string' && marker.city.trim() ? marker.city.trim().slice(0, 20) : '哈尔滨市';
+    const adcode = typeof marker.adcode === 'string' && marker.adcode.trim()
+      ? marker.adcode.trim()
+      : MUNICIPALITIES[city] || (city === '哈尔滨市' ? '230100' : '');
     if (marker.lng === undefined || marker.lat === undefined) converted++;
     return {
       id: Number(marker.id),
@@ -83,6 +88,8 @@ function migrateFile(file) {
       note: typeof marker.note === 'string' ? marker.note : '',
       category: marker.category,
       author: typeof marker.author === 'string' ? marker.author : '',
+      city,
+      adcode,
       area,
       lng: geo.lng,
       lat: geo.lat,

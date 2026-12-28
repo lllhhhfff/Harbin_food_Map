@@ -18,12 +18,14 @@ const GIT_TIMEOUT_MS = 90000;
 const FIELD_LABELS = {
   name: '名称',
   category: '分类',
+  city: '城市',
   area: '区域',
   author: '添加人',
   note: '备注',
   position: '位置',
 };
 
+const MUNICIPALITIES = { 北京市: '110000', 上海市: '310000', 天津市: '120000', 重庆市: '500000' };
 const AREAS = ['道里区', '道外区', '南岗区', '香坊区', '松北区', '平房区', '呼兰区', '阿城区', '双城区', '其他'];
 const DISTRICT_CENTERS = [
   { name: '道里区', lng: 126.575, lat: 45.755 },
@@ -140,16 +142,26 @@ function toGeo(marker) {
   return null;
 }
 
-function isGeoWithinMap(geo) {
+function isGeoWithinChina(geo) {
   if (!geo) return false;
-  return (
-    geo.lng >= MAP_BOUNDS.west - 0.3 && geo.lng <= MAP_BOUNDS.east + 0.3 &&
-    geo.lat >= MAP_BOUNDS.south - 0.3 && geo.lat <= MAP_BOUNDS.north + 0.3
-  );
+  return geo.lng >= 73 && geo.lng <= 136 && geo.lat >= 3 && geo.lat <= 54;
 }
 
-function normalizeArea(value) {
-  return AREAS.includes(value) ? value : '';
+function sanitizeArea(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 20) : '';
+}
+
+function sanitizeCityName(value) {
+  const name = typeof value === 'string' ? value.trim().slice(0, 20) : '';
+  return name || '哈尔滨市';
+}
+
+function sanitizeAdcode(value, cityName) {
+  const code = typeof value === 'string' ? value.trim().replace(/[^0-9]/g, '').slice(0, 12) : '';
+  if (code) return code;
+  if (MUNICIPALITIES[cityName]) return MUNICIPALITIES[cityName];
+  if (cityName === '哈尔滨市') return '230100';
+  return '';
 }
 
 function guessArea(geo) {
@@ -224,17 +236,26 @@ function validateFields(payload) {
   const note = typeof data.note === 'string' ? data.note.trim() : '';
   const author = typeof data.author === 'string' ? data.author.trim() : '';
   const category = typeof data.category === 'string' ? data.category : '';
-  const area = typeof data.area === 'string' ? data.area.trim() : '';
+  const area = sanitizeArea(data.area);
 
   if (!name || name.length > 40) return { error: '名称不能为空，且不超过 40 个字' };
   if (!CATEGORIES.has(category)) return { error: '分类只能是「美食」或「好玩」' };
   if (author.length > 20) return { error: '添加人不能超过 20 个字' };
   if (note.length > 200) return { error: '备注不能超过 200 个字' };
-  if (data.area !== undefined && area !== '' && !AREAS.includes(area)) return { error: '区域不在可选范围内' };
+  if (typeof data.area === 'string' && data.area.trim().length > 20) return { error: '区域不能超过 20 个字' };
 
   const fields = { name, note, category };
   if (data.author !== undefined) fields.author = author;
   if (data.area !== undefined) fields.area = area;
+  if (data.city !== undefined) {
+    const city = typeof data.city === 'string' ? data.city.trim() : '';
+    if (city.length > 20) return { error: '城市不能超过 20 个字' };
+    fields.city = sanitizeCityName(city);
+  }
+  if (data.adcode !== undefined) {
+    const adcode = data.adcode === null || data.adcode === undefined ? '' : String(data.adcode).trim().slice(0, 12);
+    fields.adcode = adcode;
+  }
   return fields;
 }
 
@@ -242,16 +263,19 @@ function validateMarker(payload) {
   const fields = validateFields(payload);
   if (fields.error) return fields;
   const geo = toGeo(payload);
-  if (!isGeoWithinMap(geo)) return { error: '标记位置不合法' };
+  if (!isGeoWithinChina(geo)) return { error: '标记位置不合法' };
   return { ...fields, lng: geo.lng, lat: geo.lat };
 }
 
 function normalizeMarker(marker) {
   const geo = toGeo(marker) || { lng: 0, lat: 0 };
+  const city = sanitizeCityName(marker?.city);
   return {
     name: typeof marker?.name === 'string' ? marker.name : '',
     category: typeof marker?.category === 'string' ? marker.category : '',
-    area: normalizeArea(marker?.area),
+    city,
+    adcode: sanitizeAdcode(marker?.adcode, city),
+    area: sanitizeArea(marker?.area),
     author: typeof marker?.author === 'string' ? marker.author : '',
     note: typeof marker?.note === 'string' ? marker.note : '',
     lng: round6(geo.lng),
@@ -261,7 +285,7 @@ function normalizeMarker(marker) {
 
 function markerContentKey(marker) {
   const n = normalizeMarker(marker);
-  return JSON.stringify([n.name, n.category, n.area, n.author, n.note, n.lng, n.lat]);
+  return JSON.stringify([n.name, n.category, n.city, n.adcode, n.area, n.author, n.note, n.lng, n.lat]);
 }
 
 function sameContent(a, b) {
@@ -269,7 +293,8 @@ function sameContent(a, b) {
   const y = normalizeMarker(b);
   const close = (p, q) => Math.abs(p - q) <= 0.00003;
   return (
-    x.name === y.name && x.category === y.category && x.area === y.area &&
+    x.name === y.name && x.category === y.category && x.city === y.city &&
+    x.adcode === y.adcode && x.area === y.area &&
     x.author === y.author && x.note === y.note &&
     close(x.lng, y.lng) && close(x.lat, y.lat)
   );
@@ -283,6 +308,7 @@ function categoryLabel(value) {
 
 function displayValue(field, marker) {
   if (field === 'category') return categoryLabel(marker.category);
+  if (field === 'city') return marker.city || '哈尔滨市';
   if (field === 'area') return marker.area || '（未分区）';
   if (field === 'position') return `${marker.lng.toFixed(5)}, ${marker.lat.toFixed(5)}`;
   if (field === 'author') return marker.author || '（未填写）';
@@ -294,7 +320,7 @@ function diffFields(before, after) {
   const a = normalizeMarker(before);
   const b = normalizeMarker(after);
   const fields = [];
-  for (const field of ['name', 'category', 'area', 'author', 'note']) {
+  for (const field of ['name', 'category', 'city', 'area', 'author', 'note']) {
     if (a[field] !== b[field]) {
       fields.push({ field, label: FIELD_LABELS[field], before: displayValue(field, a), after: displayValue(field, b) });
     }
@@ -337,12 +363,22 @@ function buildLegacySubmission(fileName, raw, localMarkers) {
     if (Number.isFinite(submitId)) seenIds.add(submitId);
     const existing = Number.isFinite(submitId) ? localById.get(submitId) : null;
     const geo = { lng: checked.lng, lat: checked.lat };
-    const area = checked.area !== undefined ? checked.area || '' : existing ? normalizeArea(existing.area) : guessArea(geo);
+    const city = checked.city !== undefined ? checked.city : existing ? sanitizeCityName(existing.city) : '哈尔滨市';
+    const adcode = checked.adcode !== undefined ? sanitizeAdcode(checked.adcode, city) : sanitizeAdcode(existing ? existing.adcode : '', city);
+    const area = checked.area !== undefined
+      ? checked.area || ''
+      : existing
+        ? sanitizeArea(existing.area)
+        : city === '哈尔滨市'
+          ? guessArea(geo)
+          : '';
     const submitted = {
       name: checked.name,
       note: checked.note,
       category: checked.category,
       author: checked.author ?? '',
+      city,
+      adcode,
       area,
       lng: checked.lng,
       lat: checked.lat,
@@ -392,12 +428,16 @@ function buildV2Submission(fileName, data, localMarkers) {
         return;
       }
       const geo = { lng: checked.lng, lat: checked.lat };
-      const area = checked.area !== undefined ? checked.area || guessArea(geo) : guessArea(geo);
+      const city = sanitizeCityName(checked.city !== undefined ? checked.city : '哈尔滨市');
+      const adcode = sanitizeAdcode(checked.adcode, city);
+      const area = checked.area !== undefined ? checked.area : city === '哈尔滨市' ? guessArea(geo) : '';
       const nextMarker = {
         name: checked.name,
         note: checked.note,
         category: checked.category,
         author: checked.author ?? '',
+        city,
+        adcode,
         area,
         lng: checked.lng,
         lat: checked.lat,
@@ -430,13 +470,17 @@ function buildV2Submission(fileName, data, localMarkers) {
         return;
       }
       const geo = { lng: checked.lng, lat: checked.lat };
-      const area = checked.area !== undefined ? checked.area || '' : normalizeArea(existing.area);
+      const city = checked.city !== undefined ? checked.city : sanitizeCityName(existing.city);
+      const adcode = checked.adcode !== undefined ? sanitizeAdcode(checked.adcode, city) : sanitizeAdcode(existing.adcode, city);
+      const area = checked.area !== undefined ? checked.area : sanitizeArea(existing.area);
       const nextMarker = {
         id,
         name: checked.name,
         note: checked.note,
         category: checked.category,
         author: checked.author ?? '',
+        city,
+        adcode,
         area,
         lng: checked.lng,
         lat: checked.lat,
@@ -612,13 +656,17 @@ function applyItemsToMarkers(baseMarkers, items) {
         continue;
       }
       const existing = markers[index];
-      const nextArea = checked.area !== undefined ? checked.area || '' : normalizeArea(existing.area);
+      const city = checked.city !== undefined ? checked.city : sanitizeCityName(existing.city);
+      const adcode = checked.adcode !== undefined ? sanitizeAdcode(checked.adcode, city) : sanitizeAdcode(existing.adcode, city);
+      const nextArea = checked.area !== undefined ? checked.area : sanitizeArea(existing.area);
       const nextMarker = {
         id: Number(existing.id),
         name: checked.name,
         note: checked.note,
         category: checked.category,
         author: checked.author ?? '',
+        city,
+        adcode,
         area: nextArea,
         lng: checked.lng,
         lat: checked.lat,
@@ -633,12 +681,20 @@ function applyItemsToMarkers(baseMarkers, items) {
       signatures.add(markerContentKey(nextMarker));
       applied++;
     } else if (item.type === 'add') {
-      const nextArea = checked.area !== undefined && checked.area !== '' ? checked.area : guessArea(geo);
+      const city = sanitizeCityName(checked.city !== undefined ? checked.city : '哈尔滨市');
+      const adcode = sanitizeAdcode(checked.adcode, city);
+      const nextArea = checked.area !== undefined && checked.area !== ''
+        ? checked.area
+        : city === '哈尔滨市'
+          ? guessArea(geo)
+          : '';
       const nextMarker = {
         name: checked.name,
         note: checked.note,
         category: checked.category,
         author: checked.author ?? '',
+        city,
+        adcode,
         area: nextArea,
         lng: checked.lng,
         lat: checked.lat,

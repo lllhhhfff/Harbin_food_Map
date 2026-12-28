@@ -64,6 +64,9 @@ function cleanup() {
 function finish(code, report) {
   if (finished) return;
   finished = true;
+  if (process.env.HARBIN_REPORT_FILE) {
+    try { fs.writeFileSync(process.env.HARBIN_REPORT_FILE, JSON.stringify(report, null, 2), 'utf8'); } catch {}
+  }
   console.log('ADMIN_SMOKE_REPORT ' + JSON.stringify(report));
   cleanup();
   app.exit(code);
@@ -89,7 +92,7 @@ function setupFixtures() {
   git(WORK_DIR, ['remote', 'add', 'gitee', GITEE_DIR]);
 
   const m = (id, name, category, note, author, area, lng, lat) => ({
-    id, name, note, category, author, area, lng, lat, createdAt: '2026-12-01T00:00:00.000Z',
+    id, name, note, category, author, city: '哈尔滨市', adcode: '230100', area, lng, lat, createdAt: '2026-12-01T00:00:00.000Z',
   });
 
   const shared = [
@@ -112,8 +115,8 @@ function setupFixtures() {
     createdAt: '2026-12-28T10:00:00.000Z',
     baseVersion: 'abc12345',
     items: [
-      { action: 'update', id: 1, marker: { id: 1, name: '老张烧烤(改)', note: '新备注', category: 'food', author: '张三', area: '道外区', lng: 126.6801, lat: 45.7901 } },
-      { action: 'add', marker: { name: '张三新店', note: '推荐', category: 'food', author: '张三', area: '道里区', lng: 126.61, lat: 45.76, createdAt: '2026-12-28T10:01:00.000Z' } },
+      { action: 'update', id: 1, marker: { id: 1, name: '老张烧烤(改)', note: '新备注', category: 'food', author: '张三', city: '哈尔滨市', adcode: '230100', area: '道外区', lng: 126.6801, lat: 45.7901 } },
+      { action: 'add', marker: { name: '张三新店', note: '推荐', category: 'food', author: '张三', city: '哈尔滨市', adcode: '230100', area: '道里区', lng: 126.61, lat: 45.76, createdAt: '2026-12-28T10:01:00.000Z' } },
       { action: 'delete', id: 2, marker: shared[1] },
     ],
     markers: [],
@@ -337,6 +340,8 @@ async function main() {
     byId(report.afterPartial.shared, 1)?.note === '原备注' &&
     !byId(report.afterPartial.shared, 2) &&
     byId(report.afterPartial.shared, 4)?.name === '张三新店' &&
+    byId(report.afterPartial.shared, 4)?.city === '哈尔滨市' &&
+    byId(report.afterPartial.shared, 4)?.adcode === '230100' &&
     byId(report.afterPartial.local, 4)?.name === '张三新店' &&
     JSON.stringify(report.afterPartial.local) === JSON.stringify(report.afterPartial.shared) &&
     report.afterPartial.remoteShared.length === 3 &&
@@ -363,6 +368,7 @@ async function main() {
     report.afterLegacy.shared.length === 4 &&
     byId(report.afterLegacy.shared, 1)?.note === '旧格式备注' &&
     legacyNew && legacyNew.id === 5 && legacyNew.author === '王小' &&
+    legacyNew.city === '哈尔滨市' && legacyNew.adcode === '230100' &&
     typeof legacyNew.lng === 'number' && typeof legacyNew.lat === 'number' &&
     typeof legacyNew.area === 'string' && legacyNew.area.length > 0 && !('x' in legacyNew) &&
     JSON.stringify(report.afterLegacy.local) === JSON.stringify(report.afterLegacy.shared) &&

@@ -14,7 +14,7 @@ async function main() {
     out: DIST_DIR,
     name: 'HarbinMap-Admin',
     executableName: '哈尔滨美食地图-管理员',
-    appVersion: '1.1.0',
+    appVersion: '1.2.0',
     platform: 'win32',
     arch: 'x64',
     overwrite: true,

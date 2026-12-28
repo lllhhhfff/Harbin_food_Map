@@ -52,6 +52,7 @@ function renderMarkerDetails(marker) {
     : `${marker.x ?? '?'}, ${marker.y ?? '?'}`;
   const rows = [
     ['分类', categoryLabel(marker.category)],
+    ['城市', marker.city || '哈尔滨市'],
     ['区域', marker.area || '（未分区）'],
     ['添加人', marker.author || '（未填写）'],
     ['备注', marker.note || '（无）'],

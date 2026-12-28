@@ -18,8 +18,33 @@ const DISTRICT_CENTERS = [
   { name: '阿城区', lng: 126.96, lat: 45.54 },
   { name: '双城区', lng: 126.30, lat: 45.38 },
 ];
+const HARBIN_CITY = { name: '哈尔滨市', adcode: '230100' };
+const POPULAR_CITIES = [
+  { name: '哈尔滨市', adcode: '230100', center: [126.592, 45.762] },
+  { name: '北京市', adcode: '110000', center: [116.4074, 39.9042] },
+  { name: '上海市', adcode: '310000', center: [121.4737, 31.2304] },
+  { name: '广州市', adcode: '440100', center: [113.2644, 23.1291] },
+  { name: '深圳市', adcode: '440300', center: [114.0579, 22.5431] },
+  { name: '长春市', adcode: '220100', center: [125.3235, 43.8171] },
+  { name: '沈阳市', adcode: '210100', center: [123.4315, 41.8057] },
+  { name: '大连市', adcode: '210200', center: [121.6147, 38.9140] },
+  { name: '天津市', adcode: '120000', center: [117.2010, 39.0842] },
+  { name: '重庆市', adcode: '500000', center: [106.5516, 29.5630] },
+  { name: '成都市', adcode: '510100', center: [104.0665, 30.5723] },
+  { name: '武汉市', adcode: '420100', center: [114.3054, 30.5931] },
+  { name: '西安市', adcode: '610100', center: [108.9398, 34.3416] },
+  { name: '南京市', adcode: '320100', center: [118.7969, 32.0603] },
+  { name: '杭州市', adcode: '330100', center: [120.1551, 30.2741] },
+];
+const MUNICIPALITIES = {
+  北京市: '110000',
+  上海市: '310000',
+  天津市: '120000',
+  重庆市: '500000',
+};
 const CATEGORY_LABEL = { food: '美食', fun: '好玩' };
 const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
+const CITY_STORAGE_KEY = 'harbin-food-map-city';
 const STORAGE_KEY = 'harbin-food-map-markers';
 const SYNC_BASE_KEY = 'harbin-food-map-sync-base';
 const PENDING_CHANGES_KEY = 'harbin-food-map-pending-changes';
@@ -40,6 +65,7 @@ const giteeConfig = window.__GITEE_CONFIG__ || null;
 
 let markers = [];
 let pendingChanges = {};
+let currentCity = { ...HARBIN_CITY };
 let mode = 'viewer';
 let selectedArea = '全部';
 let panelOpen = false;
@@ -89,12 +115,78 @@ function toGeo(marker) {
   return null;
 }
 
-function isGeoWithinMap(geo) {
+function isGeoWithinChina(geo) {
   if (!geo) return false;
-  return (
-    geo.lng >= MAP_BOUNDS.west - 0.3 && geo.lng <= MAP_BOUNDS.east + 0.3 &&
-    geo.lat >= MAP_BOUNDS.south - 0.3 && geo.lat <= MAP_BOUNDS.north + 0.3
-  );
+  return geo.lng >= 73 && geo.lng <= 136 && geo.lat >= 3 && geo.lat <= 54;
+}
+
+function sanitizeArea(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 20) : '';
+}
+
+function sanitizeCityName(value) {
+  const name = typeof value === 'string' ? value.trim().slice(0, 20) : '';
+  return name || '哈尔滨市';
+}
+
+function sanitizeAdcode(value, cityName) {
+  const code = typeof value === 'string' ? value.trim().replace(/[^0-9]/g, '').slice(0, 12) : '';
+  if (code) return code;
+  if (MUNICIPALITIES[cityName]) return MUNICIPALITIES[cityName];
+  if (cityName === HARBIN_CITY.name) return HARBIN_CITY.adcode;
+  return '';
+}
+
+function cityFromGeocode(component) {
+  if (!component) return null;
+  const district = typeof component.district === 'string' ? component.district : '';
+  const districtAdcode = component.adcode ? String(component.adcode).replace(/[^0-9]/g, '') : '';
+  let cityName = '';
+  let adcode = '';
+  if (typeof component.province === 'string' && MUNICIPALITIES[component.province]) {
+    cityName = component.province;
+    adcode = MUNICIPALITIES[cityName];
+  } else {
+    cityName = typeof component.city === 'string' && component.city ? component.city : '';
+    if (!cityName && typeof component.province === 'string') cityName = component.province;
+    if (districtAdcode.length >= 4) adcode = districtAdcode.slice(0, 4) + '00';
+  }
+  if (!cityName) return null;
+  return { name: cityName, adcode: sanitizeAdcode(adcode, cityName), area: district };
+}
+
+function sameCity(a, b) {
+  if (!a || !b) return false;
+  if (a.adcode && b.adcode) return String(a.adcode) === String(b.adcode);
+  return (a.name || '') === (b.name || '');
+}
+
+function markerMatchesCity(marker) {
+  return sameCity({ name: marker.city, adcode: marker.adcode }, currentCity);
+}
+
+function loadCurrentCity() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CITY_STORAGE_KEY) || 'null');
+    if (parsed && typeof parsed.name === 'string' && parsed.name) {
+      currentCity = {
+        name: sanitizeCityName(parsed.name),
+        adcode: sanitizeAdcode(parsed.adcode, sanitizeCityName(parsed.name)),
+      };
+      return;
+    }
+  } catch {
+    /* ignore */
+  }
+  currentCity = { ...HARBIN_CITY };
+}
+
+function saveCurrentCity() {
+  try {
+    localStorage.setItem(CITY_STORAGE_KEY, JSON.stringify(currentCity));
+  } catch {
+    return;
+  }
 }
 
 function guessArea(geo) {
@@ -114,7 +206,7 @@ function guessArea(geo) {
 }
 
 function normalizeArea(value) {
-  return AREAS.includes(value) ? value : '';
+  return sanitizeArea(value);
 }
 
 /* ---------- 通用工具 ---------- */
@@ -196,14 +288,17 @@ function normalizeStoredMarker(raw) {
   const category = raw.category === 'food' || raw.category === 'fun' ? raw.category : null;
   if (!Number.isFinite(id) || !name || !category) return null;
   const geo = toGeo(raw);
-  if (!isGeoWithinMap(geo)) return null;
+  if (!isGeoWithinChina(geo)) return null;
+  const city = sanitizeCityName(raw.city);
   const marker = {
     id: Math.round(id),
     name,
     note: typeof raw.note === 'string' ? raw.note : '',
     category,
     author: typeof raw.author === 'string' ? raw.author : '',
-    area: normalizeArea(raw.area),
+    city,
+    adcode: sanitizeAdcode(raw.adcode, city),
+    area: sanitizeArea(raw.area),
     lng: geo.lng,
     lat: geo.lat,
     createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
@@ -425,6 +520,8 @@ function buildSubmissionItems() {
           note: marker.note || '',
           category: marker.category,
           author: marker.author || '',
+          city: marker.city || '哈尔滨市',
+          adcode: marker.adcode || sanitizeAdcode(marker.adcode, marker.city || '哈尔滨市'),
           area: marker.area || '',
           lng: marker.lng,
           lat: marker.lat,
@@ -447,6 +544,8 @@ function buildSubmissionItems() {
           note: change.note || '',
           category: change.category,
           author: change.author || '',
+          city: marker.city || '哈尔滨市',
+          adcode: marker.adcode || '',
           area: change.area || '',
           lng: marker.lng,
           lat: marker.lat,
@@ -463,6 +562,8 @@ function buildSubmissionItems() {
           note: marker.note || '',
           category: marker.category,
           author: marker.author || '',
+          city: marker.city || '哈尔滨市',
+          adcode: marker.adcode || '',
           area: marker.area || '',
           lng: marker.lng,
           lat: marker.lat,
@@ -481,6 +582,8 @@ function buildLegacySnapshot() {
       note: marker.note || '',
       category: marker.category,
       author: marker.author || '',
+      city: marker.city || '哈尔滨市',
+      adcode: marker.adcode || '',
       area: marker.area || '',
       lng: marker.lng,
       lat: marker.lat,
@@ -619,8 +722,9 @@ function findMarker(id) {
 }
 
 function matchesAreaFilter(marker) {
+  if (!markerMatchesCity(marker)) return false;
   if (selectedArea === '全部') return true;
-  if (selectedArea === '未分区') return !AREAS.includes(marker.area);
+  if (selectedArea === '未分区') return !marker.area;
   return marker.area === selectedArea;
 }
 
@@ -631,7 +735,7 @@ function loadAmapScript(config) {
     if (window.AMap && window.AMap.Map) return resolve();
     window._AMapSecurityConfig = { securityJsCode: config.securityJsCode };
     const script = document.createElement('script');
-    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(config.key)}&plugin=AMap.Geocoder`;
+    script.src = `https://webapi.amap.com/maps?v=2.0&key=${encodeURIComponent(config.key)}&plugin=AMap.Geocoder,AMap.DistrictSearch,AMap.CitySearch`;
     script.async = true;
     let settled = false;
     const timer = setTimeout(() => {
@@ -674,10 +778,44 @@ function createAmapBackend() {
     clickHandler({ lng: round6(lnglat.getLng()), lat: round6(lnglat.getLat()) });
   });
   let geocoder = null;
+  let districtSearch = null;
+  let citySearch = null;
   try {
     geocoder = new AMap.Geocoder({ radius: 500, extensions: 'base' });
   } catch {
     geocoder = null;
+  }
+  try {
+    districtSearch = new AMap.DistrictSearch({ extensions: 'base', subdistrict: 0, level: 'city' });
+  } catch {
+    districtSearch = null;
+  }
+  try {
+    citySearch = new AMap.CitySearch();
+  } catch {
+    citySearch = null;
+  }
+  function searchCity(query) {
+    return new Promise((resolve) => {
+      if (!districtSearch || !query) return resolve([]);
+      try {
+        districtSearch.search(query, (status, result) => {
+          if (status === 'complete' && result && Array.isArray(result.districtList)) {
+            const list = result.districtList
+              .filter((d) => d && d.name)
+              .map((d) => ({
+                name: d.name,
+                adcode: sanitizeAdcode(d.adcode, d.name),
+                center: d.center ? [d.center.lng, d.center.lat] : Array.isArray(d.center) ? d.center : null,
+              }));
+            return resolve(list);
+          }
+          resolve([]);
+        });
+      } catch {
+        resolve([]);
+      }
+    });
   }
   return {
     kind: 'amap',
@@ -710,12 +848,7 @@ function createAmapBackend() {
         try {
           geocoder.getAddress([geo.lng, geo.lat], (status, result) => {
             if (status === 'complete' && result && result.regeocode && result.regeocode.addressComponent) {
-              const component = result.regeocode.addressComponent;
-              const district = component.district || '';
-              if (AREAS.includes(district)) return resolve(district);
-              const city = component.city || '';
-              if (AREAS.includes(city)) return resolve(city);
-              if (district && !AREAS.includes(district)) return resolve('其他');
+              return resolve(cityFromGeocode(result.regeocode.addressComponent));
             }
             resolve(null);
           });
@@ -723,6 +856,53 @@ function createAmapBackend() {
           resolve(null);
         }
       });
+    },
+    locateCity() {
+      return new Promise((resolve) => {
+        if (!citySearch) return resolve(null);
+        try {
+          citySearch.getLocalCity((status, result) => {
+            if (status === 'complete' && result && result.city) {
+              const name = sanitizeCityName(result.city);
+              return resolve({ name, adcode: sanitizeAdcode(result.adcode, name) });
+            }
+            resolve(null);
+          });
+        } catch {
+          resolve(null);
+        }
+      });
+    },
+    searchCity,
+    setCityView(city) {
+      if (Array.isArray(city.center) && city.center.length === 2) {
+        try {
+          amap.setZoomAndCenter(12, city.center);
+          return Promise.resolve(true);
+        } catch {
+          /* fallthrough */
+        }
+      }
+      return searchCity(city.adcode || city.name).then((list) => {
+        const hit = list.find((item) => item.adcode && item.adcode === city.adcode) || list[0];
+        if (hit && Array.isArray(hit.center) && hit.center.length === 2) {
+          try {
+            amap.setZoomAndCenter(12, hit.center);
+            return true;
+          } catch {
+            /* fallthrough */
+          }
+        }
+        try {
+          amap.setCity(city.adcode || city.name);
+        } catch {
+          /* ignore */
+        }
+        return false;
+      });
+    },
+    supportsCity() {
+      return true;
     },
   };
 }
@@ -791,8 +971,11 @@ function createLeafletBackend() {
     onMapClick(handler) {
       clickHandler = handler;
     },
-    reverseGeocode() {
-      return Promise.resolve(null);
+    reverseGeocode(geo) {
+      return Promise.resolve({ name: HARBIN_CITY.name, adcode: HARBIN_CITY.adcode, area: guessArea(geo) });
+    },
+    supportsCity(cityName, cityAdcode) {
+      return sameCity({ name: cityName, adcode: cityAdcode }, HARBIN_CITY);
     },
   };
 }
@@ -817,15 +1000,15 @@ async function initMapBackend() {
 function renderAreaFilters() {
   const container = document.getElementById('area-filter');
   if (!container) return;
+  const cityMarkers = markers.filter(markerMatchesCity);
   const counts = new Map();
-  for (const marker of markers) {
-    const key = AREAS.includes(marker.area) ? marker.area : '未分区';
+  for (const marker of cityMarkers) {
+    const key = marker.area || '未分区';
     counts.set(key, (counts.get(key) || 0) + 1);
   }
-  const options = [{ name: '全部', count: markers.length }];
-  for (const area of AREAS) {
-    if (counts.has(area)) options.push({ name: area, count: counts.get(area) });
-  }
+  const options = [{ name: '全部', count: cityMarkers.length }];
+  const areas = [...counts.keys()].filter((k) => k !== '未分区').sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  for (const area of areas) options.push({ name: area, count: counts.get(area) });
   if (counts.has('未分区')) options.push({ name: '未分区', count: counts.get('未分区') });
   if (!options.some((o) => o.name === selectedArea)) selectedArea = '全部';
 
@@ -871,6 +1054,9 @@ function openInfoSheet(markerId) {
   else tags.appendChild(el('span', 'tag', '已发布'));
   wrap.appendChild(tags);
 
+  const cityLine = el('p', 'info-meta');
+  cityLine.append(el('span', 'meta-label', '城市：'), marker.city || '哈尔滨市');
+  wrap.appendChild(cityLine);
   const areaLine = el('p', 'info-meta');
   areaLine.append(el('span', 'meta-label', '区域：'), marker.area || '未分区');
   wrap.appendChild(areaLine);
@@ -945,7 +1131,7 @@ function openPendingSheet() {
       const row = el('div', 'pending-row');
       row.append(el('span', 'badge-action badge-add', '新增'), el('span', 'pending-title', marker.name));
       main.appendChild(row);
-      main.appendChild(el('div', 'pending-sub', `分类：${CATEGORY_LABEL[marker.category]} · 区域：${marker.area || '未分区'}${marker.note ? ' · ' + marker.note : ''}`));
+      main.appendChild(el('div', 'pending-sub', `城市：${marker.city || '哈尔滨市'} · 分类：${CATEGORY_LABEL[marker.category]} · 区域：${marker.area || '未分区'}${marker.note ? ' · ' + marker.note : ''}`));
       const actions = el('div', 'pending-actions');
       const editBtn = el('button', 'mini-btn', '编辑');
       editBtn.type = 'button';
@@ -1059,21 +1245,29 @@ function buildFormSheet({ title, initial = {}, submitText = '保存', onSubmit }
   form.appendChild(categoryField);
 
   const areaField = el('div', 'field');
-  areaField.appendChild(el('label', '', '区域'));
-  const areaSelect = document.createElement('select');
-  areaSelect.name = 'area';
-  const emptyOption = document.createElement('option');
-  emptyOption.value = '';
-  emptyOption.textContent = '未选择';
-  areaSelect.appendChild(emptyOption);
-  for (const area of AREAS) {
+  areaField.appendChild(el('label', '', '区域（区/县）'));
+  const areaInput = document.createElement('input');
+  areaInput.type = 'text';
+  areaInput.name = 'area';
+  areaInput.maxLength = 20;
+  areaInput.placeholder = '例如：道里区（自动识别，可修改）';
+  areaInput.value = sanitizeArea(initial.area);
+  areaInput.setAttribute('list', 'area-suggestions');
+  const areaList = document.createElement('datalist');
+  areaList.id = 'area-suggestions';
+  const suggestions = new Set();
+  for (const marker of markers) {
+    if (markerMatchesCity(marker) && marker.area) suggestions.add(marker.area);
+  }
+  if (currentCity.name === HARBIN_CITY.name) {
+    for (const area of AREAS) suggestions.add(area);
+  }
+  for (const area of suggestions) {
     const option = document.createElement('option');
     option.value = area;
-    option.textContent = area;
-    areaSelect.appendChild(option);
+    areaList.appendChild(option);
   }
-  areaSelect.value = AREAS.includes(initial.area) ? initial.area : '';
-  areaField.appendChild(areaSelect);
+  areaField.append(areaInput, areaList);
   form.appendChild(areaField);
 
   const authorField = el('div', 'field');
@@ -1126,7 +1320,7 @@ function buildFormSheet({ title, initial = {}, submitText = '保存', onSubmit }
     const payload = {
       name,
       category,
-      area: normalizeArea(areaSelect.value),
+      area: sanitizeArea(areaInput.value),
       author: authorInput.value.trim(),
       note: noteInput.value.trim(),
     };
@@ -1142,43 +1336,53 @@ function buildFormSheet({ title, initial = {}, submitText = '保存', onSubmit }
     }
   });
 
-  return { element: wrap, areaSelect };
+  return { element: wrap, areaInput };
 }
 
 function openAddSheet(geo) {
-  const initialArea = guessArea(geo);
   let areaTouched = false;
-  const { element, areaSelect } = buildFormSheet({
+  let resolvedCity = { ...currentCity };
+  const initialArea = mapBackend && mapBackend.kind !== 'amap' ? guessArea(geo) : '';
+  const { element, areaInput } = buildFormSheet({
     title: '添加标记',
     initial: { area: initialArea, author: loadAuthor(), category: 'food' },
     submitText: '保存标记',
     onSubmit: async (payload) => {
-      if (!payload.area) payload.area = normalizeArea(areaSelect.value) || guessArea(geo);
+      const city = sanitizeCityName(resolvedCity.name || currentCity.name);
       const created = {
         id: nextId(),
         ...payload,
+        city,
+        adcode: sanitizeAdcode(resolvedCity.adcode, city),
+        area: sanitizeArea(payload.area),
         lng: geo.lng,
         lat: geo.lat,
         createdAt: new Date().toISOString(),
         localOnly: true,
       };
-      if (!created.area) created.area = guessArea(geo);
       if (!commit(markers.concat([created]))) throw new Error('保存失败，请重试');
       saveAuthor(payload.author);
       closeSheet();
       renderMarkers();
-      showStatus(`已加入待提交（新增），当前待提交 ${pendingCount()} 项`);
+      showStatus(`已加入待提交（新增，${created.city}），当前待提交 ${pendingCount()} 项`);
     },
   });
-  areaSelect.addEventListener('change', () => {
+  areaInput.addEventListener('input', () => {
     areaTouched = true;
   });
   openSheet(element);
   if (mapBackend && typeof mapBackend.reverseGeocode === 'function') {
     mapBackend
       .reverseGeocode(geo)
-      .then((area) => {
-        if (!areaTouched && AREAS.includes(area) && areaSelect.value !== area) areaSelect.value = area;
+      .then((res) => {
+        if (!res) return;
+        if (res.name) {
+          resolvedCity = {
+            name: sanitizeCityName(res.name),
+            adcode: sanitizeAdcode(res.adcode, sanitizeCityName(res.name)),
+          };
+        }
+        if (!areaTouched && res.area && areaInput.value !== res.area) areaInput.value = sanitizeArea(res.area);
       })
       .catch(() => {});
   }
@@ -1312,6 +1516,151 @@ function requestModeChange(nextMode) {
   } else {
     applyMode('viewer');
   }
+}
+
+/* ---------- 城市切换 ---------- */
+
+function updateCityUi() {
+  const nameEl = document.getElementById('city-name');
+  if (nameEl) nameEl.textContent = currentCity.name;
+}
+
+async function selectCity(city, notifyError) {
+  const name = sanitizeCityName(city && city.name);
+  const adcode = sanitizeAdcode(city && city.adcode, name);
+  if (mapBackend && typeof mapBackend.supportsCity === 'function' && !mapBackend.supportsCity(name, adcode)) {
+    const msg = '离线底图仅支持哈尔滨市，请联网后切换其他城市';
+    if (typeof notifyError === 'function') notifyError(msg);
+    else showStatus(msg, true);
+    return false;
+  }
+  currentCity = { name, adcode };
+  saveCurrentCity();
+  updateCityUi();
+  selectedArea = '全部';
+  closeSheet();
+  if (mapBackend && typeof mapBackend.setCityView === 'function') {
+    try {
+      await mapBackend.setCityView({ name, adcode, center: city.center });
+    } catch {
+      /* ignore */
+    }
+  }
+  renderMarkers();
+  showStatus(`已切换到 ${name}，只显示该城市的标记`);
+  return true;
+}
+
+function openCitySheet() {
+  const wrap = el('div', 'city-sheet');
+  wrap.appendChild(createSheetHead('切换城市'));
+  wrap.appendChild(el('p', 'info-meta', `当前城市：${currentCity.name}`));
+  const online = mapBackend && mapBackend.kind === 'amap';
+  wrap.appendChild(
+    el(
+      'p',
+      'info-meta',
+      online
+        ? '可自动定位当前城市、搜索城市名或点选常用城市；哈尔滨支持离线底图，其他城市需联网。'
+        : '当前为离线底图，仅支持哈尔滨市；联网后可自动定位/搜索切换其他城市。'
+    )
+  );
+  const errorEl = el('p', 'form-error', '');
+  errorEl.hidden = true;
+  const reportErr = (msg) => {
+    errorEl.textContent = msg;
+    errorEl.hidden = false;
+  };
+
+  const locateBtn = el('button', 'btn btn-secondary btn-block', online ? '自动定位当前城市' : '自动定位（需联网）');
+  locateBtn.type = 'button';
+  locateBtn.disabled = !online;
+  locateBtn.addEventListener('click', async () => {
+    if (!online || typeof mapBackend.locateCity !== 'function') return;
+    errorEl.hidden = true;
+    locateBtn.disabled = true;
+    locateBtn.textContent = '定位中…';
+    let res = null;
+    try {
+      res = await mapBackend.locateCity();
+    } catch {
+      res = null;
+    }
+    locateBtn.disabled = false;
+    locateBtn.textContent = '自动定位当前城市';
+    if (res && res.name) await selectCity(res, reportErr);
+    else reportErr('自动定位失败，请手动搜索城市');
+  });
+  wrap.appendChild(locateBtn);
+
+  const searchRow = el('div', 'city-search');
+  const searchInput = document.createElement('input');
+  searchInput.type = 'text';
+  searchInput.placeholder = '输入城市名，如 北京 / 长春';
+  searchInput.maxLength = 20;
+  const searchBtn = el('button', 'btn btn-primary', '搜索');
+  searchBtn.type = 'button';
+  searchBtn.disabled = !online;
+  const resultsEl = el('div', 'city-results');
+  resultsEl.hidden = true;
+
+  const doSearch = async () => {
+    errorEl.hidden = true;
+    resultsEl.textContent = '';
+    resultsEl.hidden = true;
+    const query = searchInput.value.trim();
+    if (!query) {
+      reportErr('请输入城市名');
+      return;
+    }
+    if (!online || typeof mapBackend.searchCity !== 'function') {
+      reportErr('离线底图仅支持哈尔滨市，请联网后搜索其他城市');
+      return;
+    }
+    searchBtn.disabled = true;
+    searchBtn.textContent = '搜索中…';
+    let list = [];
+    try {
+      list = await mapBackend.searchCity(query);
+    } catch {
+      list = [];
+    }
+    searchBtn.disabled = false;
+    searchBtn.textContent = '搜索';
+    const cities = (list || []).filter((c) => c && c.name);
+    if (!cities.length) {
+      reportErr('未找到匹配的城市');
+      return;
+    }
+    resultsEl.hidden = false;
+    for (const city of cities) {
+      const btn = el('button', 'city-result', city.name + (city.adcode ? `（${city.adcode}）` : ''));
+      btn.type = 'button';
+      btn.addEventListener('click', () => selectCity(city, reportErr));
+      resultsEl.appendChild(btn);
+    }
+  };
+  searchBtn.addEventListener('click', doSearch);
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      doSearch();
+    }
+  });
+  searchRow.append(searchInput, searchBtn);
+  wrap.append(searchRow, resultsEl);
+
+  wrap.appendChild(el('span', 'city-label', '常用城市'));
+  const listEl = el('div', 'city-list');
+  for (const city of POPULAR_CITIES) {
+    const chip = el('button', sameCity(city, currentCity) ? 'city-chip active' : 'city-chip', city.name);
+    chip.type = 'button';
+    chip.addEventListener('click', () => selectCity(city, reportErr));
+    listEl.appendChild(chip);
+  }
+  wrap.appendChild(listEl);
+  wrap.appendChild(errorEl);
+  openSheet(wrap);
 }
 
 /* ---------- 提交到 Gitee / GitHub / 导出兜底 ---------- */
@@ -1538,12 +1887,16 @@ function exportSubmission() {
 function sameFields(a, b) {
   const ga = toGeo(a);
   const gb = toGeo(b);
+  const cityA = sanitizeCityName(a.city);
+  const cityB = sanitizeCityName(b.city);
   return (
     (a.name || '') === (b.name || '') &&
     (a.note || '') === (b.note || '') &&
     a.category === b.category &&
     (a.author || '') === (b.author || '') &&
-    normalizeArea(a.area) === normalizeArea(b.area) &&
+    cityA === cityB &&
+    sanitizeAdcode(a.adcode, cityA) === sanitizeAdcode(b.adcode, cityB) &&
+    sanitizeArea(a.area) === sanitizeArea(b.area) &&
     !!ga && !!gb &&
     Math.abs(ga.lng - gb.lng) <= 0.00003 &&
     Math.abs(ga.lat - gb.lat) <= 0.00003
@@ -1589,6 +1942,8 @@ function mergeRemote(localList, remoteList, baseList) {
           note: remoteMarker.note,
           category: remoteMarker.category,
           author: remoteMarker.author,
+          city: remoteMarker.city,
+          adcode: remoteMarker.adcode,
           area: remoteMarker.area,
           lng: remoteMarker.lng,
           lat: remoteMarker.lat,
@@ -1612,6 +1967,8 @@ function mergeRemote(localList, remoteList, baseList) {
 
     const baseMarker = baseById.get(id);
     if (localMarker.localOnly || !baseMarker) {
+      const duplicate = result.some((m) => Number(m.id) !== id && sameFields(m, remoteMarker));
+      if (duplicate) continue;
       const maxId = result.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0);
       result.push({ ...remoteMarker, id: maxId + 1 });
       added++;
@@ -1623,6 +1980,8 @@ function mergeRemote(localList, remoteList, baseList) {
         note: remoteMarker.note,
         category: remoteMarker.category,
         author: remoteMarker.author,
+        city: remoteMarker.city,
+        adcode: remoteMarker.adcode,
         area: remoteMarker.area,
         lng: remoteMarker.lng,
         lat: remoteMarker.lat,
@@ -1782,6 +2141,7 @@ function bindEvents() {
   document.getElementById('mode-contributor').addEventListener('click', () => requestModeChange('contributor'));
   document.getElementById('sync-btn').addEventListener('click', syncFromRemote);
   document.getElementById('pending-btn').addEventListener('click', openPendingSheet);
+  document.getElementById('city-btn').addEventListener('click', openCitySheet);
 
   const overlay = document.getElementById('sheet-overlay');
   overlay.addEventListener('pointerdown', (event) => {
@@ -1822,6 +2182,7 @@ window.__handleBack = () => {
 };
 
 async function init() {
+  loadCurrentCity();
   loadMarkers();
   loadPendingChanges();
   loadMode();
@@ -1849,6 +2210,7 @@ async function init() {
 
   bindEvents();
   updateModeUi();
+  updateCityUi();
   await initMapBackend();
   mapBackend.onMapClick((geo) => {
     if (mode !== 'contributor') {

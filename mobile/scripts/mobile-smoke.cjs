@@ -18,6 +18,9 @@ function finish(code, report) {
   if (finished) return;
   finished = true;
   try { fs.rmSync(REMOTE_FILE, { force: true }); } catch {}
+  if (process.env.HARBIN_REPORT_FILE) {
+    try { fs.writeFileSync(process.env.HARBIN_REPORT_FILE, JSON.stringify(report, null, 2), 'utf8'); } catch {}
+  }
   console.log('MOBILE_SMOKE_REPORT ' + JSON.stringify(report));
   app.exit(code);
 }
@@ -135,7 +138,7 @@ window.__t = {
       buttonDisabled: btn.disabled,
       pins: this.pins(),
       storedCount: stored.length,
-      rows: stored.map((m) => ({ id: m.id, name: m.name, category: m.category, area: m.area, author: m.author, note: m.note, localOnly: m.localOnly === true, lng: m.lng, lat: m.lat })),
+      rows: stored.map((m) => ({ id: m.id, name: m.name, category: m.category, city: m.city, adcode: m.adcode, area: m.area, author: m.author, note: m.note, localOnly: m.localOnly === true, lng: m.lng, lat: m.lat })),
       baseCount: JSON.parse(localStorage.getItem('harbin-food-map-sync-base') || '[]').length,
       pendingKeys: Object.keys(this.pendingMap()),
       pendingBadge: this.pendingBadge(),
@@ -179,6 +182,32 @@ async function run(win) {
     await new Promise((r) => setTimeout(r, 100));
     const expandedAfterClick = !document.getElementById('panel').classList.contains('collapsed');
     return { collapsedAfterClick, textCollapsed, expandedAfterClick, textExpanded: document.getElementById('panel-toggle-text').textContent };
+  })()`);
+
+  report.cityUi = await js(`(async () => {
+    const cityName = document.getElementById('city-name')?.textContent ?? null;
+    document.getElementById('city-btn').click();
+    await new Promise((r) => setTimeout(r, 220));
+    const title = window.__t.sheetTitle();
+    const text = window.__t.sheetText();
+    const chips = [...document.querySelectorAll('#sheet .city-chip')];
+    const hasHarbinChip = chips.some((b) => b.textContent === '哈尔滨市');
+    const hasBeijingChip = chips.some((b) => b.textContent === '北京市');
+    const locateBtn = [...document.querySelectorAll('#sheet button')].find((b) => b.textContent.includes('自动定位')) || null;
+    const searchBtn = window.__t.sheetBtn('搜索');
+    const beijing = chips.find((b) => b.textContent === '北京市');
+    if (beijing) beijing.click();
+    await new Promise((r) => setTimeout(r, 150));
+    const offlineError = document.querySelector('#sheet .form-error')?.textContent || null;
+    const cityNameAfter = document.getElementById('city-name')?.textContent ?? null;
+    window.__t.sheetBtn('收起').click();
+    await new Promise((r) => setTimeout(r, 150));
+    return {
+      cityName, title, text, hasHarbinChip, hasBeijingChip,
+      locateDisabled: locateBtn ? locateBtn.disabled : null,
+      searchDisabled: searchBtn ? searchBtn.disabled : null,
+      offlineError, cityNameAfter, sheetVisibleAfter: window.__t.sheetVisible(),
+    };
   })()`);
 
   report.viewerMapClick = await js(`(async () => {
@@ -493,6 +522,13 @@ async function run(win) {
   fs.writeFileSync(REMOTE_FILE, '!ERROR 同步失败：网络断开', 'utf8');
   report.sync4 = await js(`window.__t.syncClick()`);
 
+  // 同步跨城市数据：北京标记应被同步保存但不在哈尔滨地图显示
+  const remote5 = remote4.concat([
+    { id: maxSeedId + 9, name: '北京测试标记', note: '跨城市', category: 'food', author: '测试', city: '北京市', adcode: '110000', area: '东城区', lng: 116.416, lat: 39.928, createdAt: '2026-12-28T12:00:00.000Z' },
+  ]);
+  fs.writeFileSync(REMOTE_FILE, JSON.stringify(remote5), 'utf8');
+  report.sync5 = await js(`window.__t.syncClick()`);
+
   report.backToViewer = await js(`(async () => {
     document.getElementById('mode-viewer').click();
     await new Promise((r) => setTimeout(r, 250));
@@ -533,6 +569,11 @@ async function run(win) {
     report.init.modeBadge === '使用者' && report.init.pendingHidden === true &&
     report.panel.collapsedAfterClick === true && report.panel.textCollapsed === '展开' &&
     report.panel.expandedAfterClick === true && report.panel.textExpanded === '收起' &&
+    report.cityUi.cityName === '哈尔滨市' && report.cityUi.title === '切换城市' &&
+    report.cityUi.hasHarbinChip === true && report.cityUi.hasBeijingChip === true &&
+    report.cityUi.locateDisabled === true && report.cityUi.searchDisabled === true &&
+    report.cityUi.offlineError && report.cityUi.offlineError.includes('离线底图仅支持哈尔滨市') &&
+    report.cityUi.cityNameAfter === '哈尔滨市' && report.cityUi.sheetVisibleAfter === false &&
     report.viewerMapClick.sheetVisible === false && report.viewerMapClick.pins === seedCount &&
     report.viewerMapClick.hint && report.viewerMapClick.hint.text.includes('使用者模式') &&
     report.switchContributor.ok === true &&
@@ -549,6 +590,7 @@ async function run(win) {
     report.addDraft.pins === seedCount + 1 && report.addDraft.storedCount === seedCount + 1 &&
     report.addDraft.last.name === '手机测试标记' && report.addDraft.last.category === 'fun' &&
     report.addDraft.last.area === '道外区' && report.addDraft.last.author === '手机用户' &&
+    report.addDraft.last.city === '哈尔滨市' && report.addDraft.last.adcode === '230100' &&
     report.addDraft.last.note === '来自安卓页面' && report.addDraft.last.localOnly === true &&
     typeof report.addDraft.last.lng === 'number' && typeof report.addDraft.last.lat === 'number' &&
     report.addDraft.hint && report.addDraft.hint.text.includes('待提交') &&
@@ -669,6 +711,15 @@ async function run(win) {
     report.sync4.ok === true && report.sync4.hint && report.sync4.hint.error === true &&
     report.sync4.hint.text === '同步失败：网络断开' &&
     report.sync4.buttonDisabled === false && report.sync4.buttonText === '同步最新内容' &&
+    report.sync5.ok === true && report.sync5.hint && report.sync5.hint.error === false &&
+    report.sync5.hint.text.includes('新增 1') &&
+    report.sync5.storedCount === report.sync4.storedCount + 1 &&
+    report.sync5.pins === report.sync4.pins &&
+    report.sync5.pendingBadge === '待提交 (1)' && report.sync5.pendingKeys.length === 0 &&
+    (() => {
+      const bj = rowById(report.sync5, maxSeedId + 9);
+      return bj && bj.name === '北京测试标记' && bj.city === '北京市' && bj.adcode === '110000' && bj.area === '东城区';
+    })() &&
     report.backToViewer.badge === '使用者' && report.backToViewer.pendingHidden === true &&
     report.backToViewer.viewerInfo.buttons.includes('关闭') &&
     !report.backToViewer.viewerInfo.buttons.includes('编辑') &&
