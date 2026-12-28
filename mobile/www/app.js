@@ -29,6 +29,7 @@ const PANEL_STORAGE_KEY = 'harbin-food-map-panel-open';
 const DEVICE_STORAGE_KEY = 'harbin-food-map-device';
 const LAST_SUBMISSION_KEY = 'harbin-food-map-last-submission';
 const REMOTE_URLS = [
+  'https://gitee.com/lu-haifeng23333/food_map/raw/main/shared/markers.json',
   'https://raw.githubusercontent.com/lllhhhfff/Harbin_food_Map/main/shared/markers.json',
   'https://cdn.jsdelivr.net/gh/lllhhhfff/Harbin_food_Map@main/shared/markers.json',
 ];

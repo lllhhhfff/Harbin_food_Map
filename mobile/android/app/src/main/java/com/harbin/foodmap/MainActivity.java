@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class MainActivity extends Activity {
     private static final int REQ_SAVE_DOCUMENT = 1001;
     private static final String[] REMOTE_URLS = new String[] {
+            "https://gitee.com/lu-haifeng23333/food_map/raw/main/shared/markers.json",
             "https://raw.githubusercontent.com/lllhhhfff/Harbin_food_Map/main/shared/markers.json",
             "https://cdn.jsdelivr.net/gh/lllhhhfff/Harbin_food_Map@main/shared/markers.json"
     };

@@ -1,5 +1,9 @@
 # 哈尔滨美食地图（Harbin Food Map）
 
+仓库镜像：
+- GitHub：https://github.com/lllhhhfff/Harbin_food_Map
+- Gitee（国内访问更快）：https://gitee.com/lu-haifeng23333/food_map
+
 一个用来标记哈尔滨美食与好去处的开源小项目，使用者端与管理端分离：
 
 - **手机使用者端（Android）**：`mobile/` —— 高德在线地图（离线兜底），使用者/添加者双模式，添加/修改/删除建议统一进入「待提交」，可直接提交到 GitHub 仓库等待管理员同意
@@ -26,13 +30,14 @@
 - **待提交列表**：新增草稿、修改建议、删除建议统一管理，可编辑、撤回；面板显示「待提交 (N)」
 - **提交到 GitHub**：把改动以增量格式（`items: add/update/delete`）覆盖写入仓库 `submissions/<作者>-<设备ID>.json`（同一设备重复提交更新同一份，支持多次修改再提交）；显示“已提交，有新修改可重新提交”等状态
 - **失败兜底**：无网络或 Token 失效时提示原因，并可「导出文件（备用）」发给管理员
-- **同步最新内容**：拉取 `shared/markers.json`，已通过的草稿/修改建议/删除建议自动更新并清出待提交列表；未通过的保留；处理远程删除、编号冲突等
+- **同步最新内容**：拉取 `shared/markers.json`（优先 Gitee raw，其次 raw.githubusercontent.com，最后 cdn.jsdelivr.net），已通过的草稿/修改建议/删除建议自动更新并清出待提交列表；未通过的保留；处理远程删除、编号冲突等
 
 **电脑管理端**
 - 一屏完成审核：点击「刷新 GitHub 提交」拉取仓库 `submissions/*.json`，也列出收件箱里的文件（兼容旧版全量 `markers.json` 提交和微信导入的提交文件）
 - 每份提交显示提交人、时间与改动项（新增 / 修改字段差异 / 删除对象）
-- **逐项勾选**后：点「同意选中项」→ 应用到数据并写入 `shared/markers.json`、从提交中移除已处理项（全部处理完删除该文件），自动 `git commit + git push`；点「忽略选中项」→ 仅从提交中移除，不发布
+- **逐项勾选**后：点「同意选中项」→ 应用到数据并写入 `shared/markers.json`、从提交中移除已处理项（全部处理完删除该文件），自动 `git commit + git push`（`origin` 已配置同时推送到 GitHub 与 Gitee）；点「忽略选中项」→ 仅从提交中移除，不发布
 - 推送失败会自动 `git pull --rebase` 重试一次，并显示完整日志
+- 本机手动更新代码时：`git push origin main` 会同时推送到 GitHub 与 Gitee；无代理时可用 `git push gitee main` 直接推送 Gitee
 
 ## 项目结构
 
