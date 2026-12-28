@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>哈尔滨美食地图 · 管理员界面</title>
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>管理员界面</h1>
+      <p class="subtitle">审核别人提交的修改，批准后合并，并上传到 GitHub 项目</p>
+    </div>
+    <button type="button" id="btn-refresh" class="btn btn-light">刷新</button>
+  </header>
+
+  <main>
+    <section class="status-card">
+      <div class="status-row"><span class="status-label">项目目录</span><span id="repo-root" class="status-value">…</span></div>
+      <div class="status-row"><span class="status-label">Git 分支</span><span id="repo-branch" class="status-value">…</span></div>
+      <div class="status-row"><span class="status-label">本地标记</span><span id="local-count" class="status-value">…</span></div>
+      <div class="status-row"><span class="status-label">已发布标记</span><span id="shared-count" class="status-value">…</span></div>
+    </section>
+
+    <div id="message" class="message" hidden></div>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2>一、收件箱提交</h2>
+          <p class="section-desc">让朋友把其软件目录下的 data\markers.json 发给你，改名为「对方姓名.json」放进 inbox 文件夹，或点「导入提交文件…」。勾选可以接受的改动后点「批准选中项」，会合并到你的本地数据（新增标记会自动分配新编号）。</p>
+        </div>
+        <div class="section-actions">
+          <button type="button" id="btn-import" class="btn btn-primary">导入提交文件…</button>
+          <button type="button" id="btn-open-inbox" class="btn btn-light">打开收件箱文件夹</button>
+        </div>
+      </div>
+      <p id="inbox-path" class="path-hint"></p>
+      <div id="inbox-list"></div>
+      <p id="processed-hint" class="muted" hidden></p>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2>二、待上传到 GitHub</h2>
+          <p class="section-desc">对比「我的本地数据」与仓库中已发布的 shared/markers.json，勾选要公开的改动，点击「批准并上传到 GitHub」，软件会写入文件并自动执行 git commit / git push。</p>
+        </div>
+        <div class="section-actions">
+          <button type="button" id="btn-choose-repo" class="btn btn-light">选择项目目录…</button>
+        </div>
+      </div>
+      <p id="shared-path" class="path-hint"></p>
+      <div id="repo-warning" class="notice" hidden></div>
+      <div id="own-list"></div>
+      <div id="upload-bar" class="upload-bar" hidden>
+        <label class="check-all"><input type="checkbox" id="own-check-all" checked> 全选</label>
+        <button type="button" id="btn-upload" class="btn btn-primary">批准并上传到 GitHub</button>
+      </div>
+    </section>
+
+    <section id="upload-result" class="section result-card" hidden>
+      <h2>上传结果</h2>
+      <p id="upload-result-text"></p>
+      <pre id="upload-log" hidden></pre>
+    </section>
+  </main>
+
+  <script src="admin.js"></script>
+</body>
+</html>

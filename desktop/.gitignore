@@ -1,6 +1,7 @@
 node_modules/
 scripts/.tile-cache/
 data/
+inbox/
 dist/
 
 # 由 build-map 脚本生成

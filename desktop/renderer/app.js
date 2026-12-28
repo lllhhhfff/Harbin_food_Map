@@ -364,11 +364,28 @@ map.on('click', (event) => {
   openAddForm(event.latlng);
 });
 
-listMarkers()
-  .then((markers) => {
-    markers.forEach(addMarker);
-  })
-  .catch((err) => {
-    const hint = document.querySelector('.panel .hint');
-    if (hint) hint.textContent = err.message;
+async function reloadMarkers() {
+  map.closePopup();
+  for (const layer of markerLayers.values()) map.removeLayer(layer);
+  markerLayers.clear();
+  const markers = await listMarkers();
+  markers.forEach(addMarker);
+}
+
+reloadMarkers().catch((err) => {
+  const hint = document.querySelector('.panel .hint');
+  if (hint) hint.textContent = err.message;
+});
+
+if (window.harbinAPI?.onMarkersChanged) {
+  window.harbinAPI.onMarkersChanged(() => {
+    reloadMarkers().catch(() => {});
   });
+}
+
+const openAdminBtn = document.getElementById('open-admin');
+if (openAdminBtn) {
+  openAdminBtn.addEventListener('click', () => {
+    window.harbinAPI?.openAdmin?.();
+  });
+}

@@ -10,6 +10,7 @@
     "build:icon": "node scripts/build-icon.mjs",
     "start": "electron .",
     "test:smoke": "electron scripts/smoke-test.cjs",
+    "test:admin": "electron scripts/admin-smoke.cjs",
     "package": "node scripts/package.mjs"
   },
   "devDependencies": {
