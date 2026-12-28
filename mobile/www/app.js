@@ -3,9 +3,20 @@ const MAP_HEIGHT = 6912;
 const CATEGORY_LABEL = { food: '美食', fun: '好玩' };
 const AUTHOR_STORAGE_KEY = 'harbin-food-map-author';
 const STORAGE_KEY = 'harbin-food-map-markers';
+const SYNC_BASE_KEY = 'harbin-food-map-sync-base';
+const REMOTE_URLS = [
+  'https://raw.githubusercontent.com/lllhhhfff/Harbin_food_Map/main/shared/markers.json',
+  'https://cdn.jsdelivr.net/gh/lllhhhfff/Harbin_food_Map@main/shared/markers.json',
+];
 const bridge = window.HarbinBridge || null;
 
 let markers = [];
+let syncing = false;
+let syncResolver = null;
+
+window.__onRemoteMarkers = (json, error) => {
+  if (syncResolver) syncResolver(json, error);
+};
 
 function loadMarkers() {
   let raw = null;
@@ -214,12 +225,227 @@ function renderMarkers() {
   for (const marker of markers) addMarkerLayer(marker);
 }
 
-function showExportHint(text, isError = false) {
-  const hint = document.getElementById('export-hint');
+function showStatus(text, isError = false) {
+  const hint = document.getElementById('status-hint');
   if (!hint) return;
   hint.hidden = false;
   hint.textContent = text;
-  hint.className = isError ? 'export-hint export-hint-error' : 'export-hint';
+  hint.className = isError ? 'status-hint status-hint-error' : 'status-hint';
+}
+
+function loadSyncBase() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SYNC_BASE_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSyncBase(remoteMarkers) {
+  try {
+    localStorage.setItem(SYNC_BASE_KEY, JSON.stringify(remoteMarkers));
+  } catch {
+    return;
+  }
+}
+
+function sameFields(a, b) {
+  return (
+    (a.name || '') === (b.name || '') &&
+    (a.note || '') === (b.note || '') &&
+    a.category === b.category &&
+    (a.author || '') === (b.author || '') &&
+    Math.round(Number(a.x)) === Math.round(Number(b.x)) &&
+    Math.round(Number(a.y)) === Math.round(Number(b.y))
+  );
+}
+
+function sanitizeRemoteMarkers(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = Number(raw.id);
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    const category = raw.category === 'food' || raw.category === 'fun' ? raw.category : null;
+    const x = Number(raw.x);
+    const y = Number(raw.y);
+    if (
+      !Number.isFinite(id) || !name || !category ||
+      !Number.isFinite(x) || !Number.isFinite(y) ||
+      x < 0 || y < 0 || x > MAP_WIDTH || y > MAP_HEIGHT
+    ) {
+      continue;
+    }
+    const entry = {
+      id: Math.round(id),
+      name,
+      note: typeof raw.note === 'string' ? raw.note : '',
+      category,
+      author: typeof raw.author === 'string' ? raw.author : '',
+      x: Math.round(x),
+      y: Math.round(y),
+      createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : new Date().toISOString(),
+    };
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    out.push(entry);
+  }
+  return out;
+}
+
+function mergeRemote(localList, remoteList, baseList) {
+  const baseById = new Map(baseList.map((m) => [Number(m.id), m]));
+  const remoteById = new Map(remoteList.map((m) => [Number(m.id), m]));
+  const result = localList.map((m) => ({ ...m }));
+  let added = 0;
+  let updated = 0;
+  let removed = 0;
+  let keptLocal = 0;
+  let localOnly = 0;
+
+  for (const localMarker of localList) {
+    const id = Number(localMarker.id);
+    if (baseById.has(id)) continue;
+    const remoteSame = remoteById.get(id);
+    if (!remoteSame || !sameFields(localMarker, remoteSame)) localOnly++;
+  }
+
+  for (const remoteMarker of remoteList) {
+    const id = Number(remoteMarker.id);
+    const index = result.findIndex((m) => Number(m.id) === id);
+    if (index === -1) {
+      result.push({ ...remoteMarker });
+      added++;
+      continue;
+    }
+    const localMarker = result[index];
+    if (sameFields(localMarker, remoteMarker)) continue;
+
+    const baseMarker = baseById.get(id);
+    if (!baseMarker) {
+      const maxId = result.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0);
+      result.push({ ...remoteMarker, id: maxId + 1 });
+      added++;
+      continue;
+    }
+    if (sameFields(localMarker, baseMarker) || !sameFields(remoteMarker, baseMarker)) {
+      Object.assign(localMarker, {
+        name: remoteMarker.name,
+        note: remoteMarker.note,
+        category: remoteMarker.category,
+        author: remoteMarker.author,
+        x: remoteMarker.x,
+        y: remoteMarker.y,
+      });
+      updated++;
+    }
+  }
+
+  for (const [id, baseMarker] of baseById.entries()) {
+    if (remoteById.has(id)) continue;
+    const index = result.findIndex((m) => Number(m.id) === id);
+    if (index === -1) continue;
+    if (sameFields(result[index], baseMarker)) {
+      result.splice(index, 1);
+      removed++;
+    } else {
+      keptLocal++;
+    }
+  }
+
+  return { markers: result, added, updated, removed, keptLocal, localOnly };
+}
+
+function requestRemoteMarkers() {
+  if (bridge && typeof bridge.requestLatestMarkers === 'function') {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (json, error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (syncResolver === finish) syncResolver = null;
+        if (error || json == null) reject(new Error(error || '同步失败，请检查网络后重试'));
+        else resolve(json);
+      };
+      const timer = setTimeout(() => finish(null, '同步超时，请检查网络后重试'), 30000);
+      syncResolver = finish;
+      try {
+        bridge.requestLatestMarkers();
+      } catch {
+        finish(null, '无法发起同步');
+      }
+    });
+  }
+  return fetchRemoteDirect();
+}
+
+async function fetchRemoteDirect() {
+  let lastError = null;
+  for (const url of REMOTE_URLS) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.text();
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw new Error('同步失败：' + (lastError && lastError.message ? lastError.message : '无法连接网络'));
+}
+
+async function syncFromRemote() {
+  if (syncing) return;
+  syncing = true;
+  const btn = document.getElementById('sync-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '正在同步…';
+  }
+  showStatus('正在从 GitHub 获取最新地图内容…');
+  try {
+    const raw = await requestRemoteMarkers();
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('远程数据无法解析');
+    }
+    const remoteMarkers = sanitizeRemoteMarkers(parsed);
+    if (!remoteMarkers) throw new Error('远程数据格式不正确');
+
+    const base = loadSyncBase();
+    const merge = mergeRemote(markers, remoteMarkers, base);
+    const summary = [];
+    if (merge.added) summary.push(`新增 ${merge.added}`);
+    if (merge.updated) summary.push(`更新 ${merge.updated}`);
+    if (merge.removed) summary.push(`删除 ${merge.removed}`);
+
+    if (!summary.length) {
+      saveSyncBase(remoteMarkers);
+      showStatus('已是最新内容，没有需要更新的地方');
+      return;
+    }
+
+    if (!commit(merge.markers)) throw new Error('保存同步结果失败');
+    saveSyncBase(remoteMarkers);
+    renderMarkers();
+    const notes = [];
+    if (merge.localOnly) notes.push(`保留本地未提交标记 ${merge.localOnly} 个`);
+    if (merge.keptLocal) notes.push(`保留本地修改 ${merge.keptLocal} 个`);
+    showStatus(`同步完成：${summary.join('，')}${notes.length ? '；' + notes.join('，') : ''}`);
+  } catch (err) {
+    showStatus(err && err.message ? err.message : '同步失败，请检查网络后重试', true);
+  } finally {
+    syncing = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '同步最新内容';
+    }
+  }
 }
 
 function formatStamp(date) {
@@ -241,9 +467,9 @@ function exportSubmission() {
       message = '';
     }
     if (message) {
-      showExportHint(message);
+      showStatus(message);
     } else {
-      showExportHint(`已生成提交文件：${fileName}，请在微信/QQ 中通过「文件」发送给管理员`);
+      showStatus(`已生成提交文件：${fileName}，请在微信/QQ 中通过「文件」发送给管理员`);
     }
     return;
   }
@@ -254,7 +480,7 @@ function exportSubmission() {
   link.download = fileName;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  showExportHint(`已导出提交文件：${fileName}`);
+  showStatus(`已导出提交文件：${fileName}`);
 }
 
 function buildForm({ initial = {}, submitText = '保存标记', onSubmit, onCancel }) {
@@ -467,6 +693,7 @@ map.on('click', (event) => {
 });
 
 document.getElementById('export-btn').addEventListener('click', exportSubmission);
+document.getElementById('sync-btn').addEventListener('click', syncFromRemote);
 
 loadMarkers();
 renderMarkers();

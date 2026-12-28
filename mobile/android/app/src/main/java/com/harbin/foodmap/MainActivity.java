@@ -16,20 +16,33 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
     private static final int REQ_SAVE_DOCUMENT = 1001;
+    private static final String[] REMOTE_URLS = new String[] {
+            "https://raw.githubusercontent.com/lllhhhfff/Harbin_food_Map/main/shared/markers.json",
+            "https://cdn.jsdelivr.net/gh/lllhhhfff/Harbin_food_Map@main/shared/markers.json"
+    };
 
     private WebView webView;
     private String pendingJson;
     private String pendingName;
+    private final AtomicBoolean syncRunning = new AtomicBoolean(false);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -192,6 +205,93 @@ public class MainActivity extends Activity {
             });
             return "请选择保存位置，保存后把文件发给管理员";
         }
+
+        @JavascriptInterface
+        public void requestLatestMarkers() {
+            if (!syncRunning.compareAndSet(false, true)) {
+                postRemoteError("正在同步中，请稍候");
+                return;
+            }
+            new Thread(() -> {
+                String lastError = "网络不可用";
+                for (int i = 0; i < REMOTE_URLS.length; i++) {
+                    try {
+                        String body = httpGet(REMOTE_URLS[i], i == 0 ? 5000 : 7000, 9000);
+                        if (isMarkerArray(body)) {
+                            deliverRemote(body, null);
+                            return;
+                        }
+                        lastError = "返回内容不是有效的标记数据";
+                    } catch (UnknownHostException e) {
+                        lastError = "无法连接服务器，请检查网络";
+                    } catch (SocketTimeoutException e) {
+                        lastError = "连接超时，请检查网络后重试";
+                    } catch (Exception e) {
+                        lastError = e.getMessage() != null ? e.getMessage() : "网络请求失败";
+                    }
+                }
+                deliverRemote(null, "同步失败：" + lastError);
+            }, "harbin-sync").start();
+        }
+    }
+
+    private String httpGet(String urlString, int connectTimeout, int readTimeout) throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(urlString);
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(connectTimeout);
+            connection.setReadTimeout(readTimeout);
+            connection.setInstanceFollowRedirects(true);
+            connection.setRequestProperty("User-Agent", "HarbinFoodMap-Android/1.1");
+            connection.setRequestProperty("Accept", "application/json");
+            int code = connection.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw new Exception("HTTP " + code);
+            }
+            try (InputStream in = connection.getInputStream()) {
+                String body = readAll(in);
+                if (body.length() > 2 * 1024 * 1024) {
+                    throw new Exception("数据过大");
+                }
+                return body;
+            }
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private boolean isMarkerArray(String body) {
+        if (body == null || body.isEmpty()) return false;
+        try {
+            JSONArray array = new JSONArray(body);
+            return array.length() >= 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void deliverRemote(String json, String error) {
+        syncRunning.set(false);
+        final String script;
+        if (error != null) {
+            script = "window.__onRemoteMarkers && window.__onRemoteMarkers(null, " + JSONObject.quote(error) + ");";
+        } else {
+            script = "window.__onRemoteMarkers && window.__onRemoteMarkers(" + JSONObject.quote(json) + ");";
+        }
+        runJs(script);
+    }
+
+    private void postRemoteError(String error) {
+        runJs("window.__onRemoteMarkers && window.__onRemoteMarkers(null, " + JSONObject.quote(error) + ");");
+    }
+
+    private void runJs(final String script) {
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(script, null);
+            }
+        });
     }
 
     private String exportToDownloads(String json, String fileName) {

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline' file:; script-src 'self' file:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data:; img-src 'self' file: data:; style-src 'self' 'unsafe-inline' file:; script-src 'self' file:; connect-src 'self' https://raw.githubusercontent.com https://cdn.jsdelivr.net">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>哈尔滨美食地图</title>
   <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
@@ -18,8 +18,9 @@
       <li><span class="dot dot-food"></span>美食</li>
       <li><span class="dot dot-fun"></span>好玩</li>
     </ul>
+    <button type="button" id="sync-btn" class="panel-btn">同步最新内容</button>
     <button type="button" id="export-btn" class="panel-btn panel-btn-primary">提交给管理员</button>
-    <p id="export-hint" class="export-hint" hidden></p>
+    <p id="status-hint" class="status-hint" hidden></p>
   </aside>
 
   <template id="form-template">

@@ -1,11 +1,14 @@
 const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 
 const MOBILE_DIR = path.join(__dirname, '..');
 const WWW_INDEX = path.join(MOBILE_DIR, 'www', 'index.html');
 const SEED_FILE = path.join(MOBILE_DIR, 'www', 'assets', 'seed-markers.json');
+const REMOTE_FILE = path.join(os.tmpdir(), `harbin-mobile-remote-${process.pid}.json`);
 process.env.HARBIN_SMOKE_SEED = SEED_FILE;
+process.env.HARBIN_SMOKE_REMOTE_FILE = REMOTE_FILE;
 
 const logs = [];
 let finished = false;
@@ -14,11 +17,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function finish(code, report) {
   if (finished) return;
   finished = true;
+  try { fs.rmSync(REMOTE_FILE, { force: true }); } catch {}
   console.log('MOBILE_SMOKE_REPORT ' + JSON.stringify(report));
   app.exit(code);
 }
 
-async function run(win, seedCount) {
+async function run(win, seedCount, seedMarkers) {
   const js = (code) => win.webContents.executeJavaScript(code, true);
   const report = {};
 
@@ -41,7 +45,7 @@ async function run(win, seedCount) {
 
   report.seedPins = await js(`document.querySelectorAll('.leaflet-marker-icon.pin-icon').length`);
   report.bridgeOk = await js(`!!window.HarbinBridge && !!document.getElementById('export-btn')`);
-  await js(`(() => { try { localStorage.removeItem('harbin-food-map-author'); } catch (e) {} return true; })()`);
+  await js(`(() => { try { localStorage.removeItem('harbin-food-map-author'); localStorage.removeItem('harbin-food-map-sync-base'); } catch (e) {} return true; })()`);
 
   report.addFlow = await js(`(async () => {
     const r = document.querySelector('.leaflet-image-layer').getBoundingClientRect();
@@ -158,7 +162,7 @@ async function run(win, seedCount) {
     if (exp) {
       try { parsed = JSON.parse(exp.json); } catch (e) { parsed = null; }
     }
-    const hint = document.getElementById('export-hint');
+    const hint = document.getElementById('status-hint');
     return {
       hasExport: !!exp,
       name: exp?.name ?? null,
@@ -167,10 +171,82 @@ async function run(win, seedCount) {
     };
   })()`);
 
+  const maxSeedId = seedMarkers.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
+  const remote1 = seedMarkers.map((m) => ({ ...m })).concat([
+    { id: maxSeedId + 1, name: '富富湘菜馆', note: '湖南菜', category: 'food', author: '鲁海峰', x: 3794, y: 5556, createdAt: '2026-12-28T08:31:58.128Z' },
+  ]);
+  fs.writeFileSync(REMOTE_FILE, JSON.stringify(remote1), 'utf8');
+
+  const triggerSync = `(async () => {
+    const btn = document.getElementById('sync-btn');
+    if (!btn) return { ok: false, err: 'no sync button' };
+    btn.click();
+    for (let i = 0; i < 100; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      if (!btn.disabled) break;
+    }
+    const hint = document.getElementById('status-hint');
+    const stored = JSON.parse(window.HarbinBridge.listMarkers());
+    return {
+      ok: true,
+      hint: hint && !hint.hidden ? hint.textContent : null,
+      hintError: hint ? hint.className.includes('error') : null,
+      buttonText: btn.textContent,
+      buttonDisabled: btn.disabled,
+      pins: document.querySelectorAll('.leaflet-marker-icon.pin-icon').length,
+      storedCount: stored.length,
+      rows: stored.map((m) => ({ id: m.id, name: m.name, category: m.category, note: m.note, author: m.author, x: m.x, y: m.y })),
+      baseCount: JSON.parse(localStorage.getItem('harbin-food-map-sync-base') || '[]').length,
+    };
+  })()`;
+
+  report.sync1 = await js(triggerSync);
+
+  report.localAdd = await js(`(async () => {
+    const r = document.querySelector('.leaflet-image-layer').getBoundingClientRect();
+    const s = r.width / 6912;
+    const cx = r.left + 1200 * s;
+    const cy = r.top + 5600 * s;
+    const opts = { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy, button: 0 };
+    const mapEl = document.getElementById('map');
+    mapEl.dispatchEvent(new MouseEvent('mousedown', opts));
+    mapEl.dispatchEvent(new MouseEvent('mouseup', opts));
+    mapEl.dispatchEvent(new MouseEvent('click', opts));
+    await new Promise((res) => setTimeout(res, 300));
+    const form = document.querySelector('.marker-form');
+    if (!form) return { ok: false, err: 'form not opened' };
+    form.querySelector('input[name="name"]').value = '本地待提交';
+    form.querySelector('input[value="fun"]').click();
+    form.querySelector('input[name="author"]').value = '手机用户2';
+    form.querySelector('textarea[name="note"]').value = '本地新增';
+    form.requestSubmit();
+    await new Promise((res) => setTimeout(res, 300));
+    const stored = JSON.parse(window.HarbinBridge.listMarkers());
+    const last = stored.at(-1);
+    return { ok: true, storedCount: stored.length, last: { id: last?.id, name: last?.name, category: last?.category } };
+  })()`);
+
+  const remote2 = remote1
+    .filter((m) => Number(m.id) !== 3)
+    .map((m) => (Number(m.id) === 1 ? { ...m, name: `${m.name}(改)` } : { ...m }))
+    .concat([
+      { id: maxSeedId + 2, name: '远程新标记', note: '远程新增', category: 'food', author: '管理员', x: 4000, y: 4500, createdAt: '2026-12-28T09:00:00.000Z' },
+    ]);
+  fs.writeFileSync(REMOTE_FILE, JSON.stringify(remote2), 'utf8');
+  report.sync2 = await js(triggerSync);
+
+  fs.writeFileSync(REMOTE_FILE, '!ERROR 同步失败：网络断开', 'utf8');
+  report.sync3 = await js(triggerSync);
+
   report.logs = logs;
 
   const a = report.addFlow;
   const e = report.editFlow;
+  const seedName1 = seedMarkers.find((m) => Number(m.id) === 1)?.name || '';
+  const rowById = (sync, id) => (sync?.rows || []).find((row) => Number(row.id) === id);
+  const sync1 = report.sync1;
+  const sync2 = report.sync2;
+  const sync3 = report.sync3;
   const ok =
     report.initialView && report.initialView.natW === 6912 && report.initialView.natH === 6912 &&
     report.initialView.w > 480 && report.initialView.w < 800 &&
@@ -195,6 +271,26 @@ async function run(win, seedCount) {
     /^提交-手机用户2-\d{8}-\d{4}\.json$/.test(report.exportFlow.name || '') &&
     report.exportFlow.count === seedCount &&
     report.exportFlow.hint === 'TEST_EXPORTED' &&
+    sync1?.ok === true && sync1.hintError === false &&
+    sync1.hint?.includes('同步完成') && sync1.hint?.includes('新增 1') &&
+    sync1.pins === seedCount + 1 && sync1.storedCount === seedCount + 1 &&
+    sync1.baseCount === seedCount + 1 &&
+    rowById(sync1, maxSeedId + 1)?.name === '富富湘菜馆' &&
+    report.localAdd?.ok === true && report.localAdd.storedCount === seedCount + 2 &&
+    sync2?.ok === true && sync2.hintError === false &&
+    sync2.hint?.includes('新增 1') && sync2.hint?.includes('更新 1') && sync2.hint?.includes('删除 1') &&
+    sync2.hint?.includes('保留本地未提交标记 1 个') &&
+    sync2.storedCount === seedCount + 2 && sync2.pins === seedCount + 2 &&
+    sync2.baseCount === seedCount + 1 &&
+    rowById(sync2, 1)?.name === `${seedName1}(改)` &&
+    !rowById(sync2, 3) &&
+    rowById(sync2, maxSeedId + 2)?.name === '本地待提交' &&
+    rowById(sync2, maxSeedId + 2)?.category === 'fun' &&
+    rowById(sync2, maxSeedId + 3)?.name === '远程新标记' &&
+    sync3?.ok === true && sync3.hintError === true &&
+    sync3.hint === '同步失败：网络断开' &&
+    sync3.storedCount === seedCount + 2 && sync3.pins === seedCount + 2 &&
+    sync3.buttonDisabled === false && sync3.buttonText === '同步最新内容' &&
     logs.filter((l) => l.level === 'error').length === 0;
 
   finish(ok ? 0 : 1, report);
@@ -202,7 +298,8 @@ async function run(win, seedCount) {
 
 app.whenReady().then(async () => {
   try {
-    const seedCount = JSON.parse(fs.readFileSync(SEED_FILE, 'utf8')).length;
+    const seedMarkers = JSON.parse(fs.readFileSync(SEED_FILE, 'utf8'));
+    const seedCount = seedMarkers.length;
     const win = new BrowserWindow({
       width: 420,
       height: 860,
@@ -224,7 +321,7 @@ app.whenReady().then(async () => {
     });
     await win.loadFile(WWW_INDEX);
     await sleep(300);
-    await run(win, seedCount);
+    await run(win, seedCount, seedMarkers);
   } catch (err) {
     finish(1, { error: String((err && err.stack) || err), logs });
   }
