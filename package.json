@@ -1,0 +1,15 @@
+{
+  "name": "harbin-map",
+  "version": "1.0.0",
+  "private": true,
+  "description": "哈尔滨美食地图",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "leaflet": "^1.9.4"
+  }
+}

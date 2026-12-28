@@ -1,0 +1,12 @@
+node_modules/
+data/*.db
+data/*.db-*
+
+# 构建产物 / 分享包
+dist/
+*.zip
+desktop/scripts/.tile-cache/
+
+# 由 build-map 脚本生成的离线地图大图（版权原因不随仓库分发）
+desktop/assets/harbin-map.jpg
+desktop/assets/map-meta.json

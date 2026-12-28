@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>哈尔滨美食地图</title>
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="map"></div>
+
+  <aside class="panel">
+    <h1>哈尔滨美食地图</h1>
+    <p class="hint">点击地图任意位置，添加一个标记</p>
+    <ul class="legend">
+      <li><span class="dot dot-food"></span>美食</li>
+      <li><span class="dot dot-fun"></span>好玩</li>
+    </ul>
+  </aside>
+
+  <template id="form-template">
+    <form class="marker-form">
+      <div class="field">
+        <label for="marker-name">名称</label>
+        <input id="marker-name" name="name" type="text" maxlength="40" placeholder="例如：老厨家锅包肉" required autocomplete="off">
+      </div>
+      <div class="field">
+        <span class="field-label">分类</span>
+        <div class="category-group">
+          <label class="category-option">
+            <input type="radio" name="category" value="food" checked>
+            <span>美食</span>
+          </label>
+          <label class="category-option">
+            <input type="radio" name="category" value="fun">
+            <span>好玩</span>
+          </label>
+        </div>
+      </div>
+      <div class="field">
+        <label for="marker-note">备注</label>
+        <textarea id="marker-note" name="note" rows="2" maxlength="200" placeholder="推荐菜、人均、营业时间……（选填）"></textarea>
+      </div>
+      <p class="form-error" hidden></p>
+      <div class="actions">
+        <button type="button" class="btn btn-cancel">取消</button>
+        <button type="submit" class="btn btn-save">保存标记</button>
+      </div>
+    </form>
+  </template>
+
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

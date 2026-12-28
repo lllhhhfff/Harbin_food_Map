@@ -1,0 +1,363 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  font-family: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  color: #2b2b2b;
+  overflow: hidden;
+  user-select: none;
+}
+
+#map {
+  height: 100%;
+  width: 100%;
+  background: #dfe6ec;
+}
+
+.leaflet-container {
+  font-family: inherit;
+}
+
+.panel {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 1000;
+  width: 220px;
+  padding: 16px 18px;
+  background: rgba(255, 255, 255, 0.96);
+  border-radius: 12px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+}
+
+.panel h1 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  letter-spacing: 0.5px;
+}
+
+.panel .hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #6b7280;
+}
+
+.legend {
+  display: flex;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.dot-food {
+  background: #e8590c;
+}
+
+.dot-fun {
+  background: #1c7ed6;
+}
+
+.pin-icon {
+  background: transparent;
+  border: none;
+}
+
+.pin {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #fff;
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.pin::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  background: #fff;
+  border-radius: 50%;
+}
+
+.pin-food {
+  background: #e8590c;
+}
+
+.pin-fun {
+  background: #1c7ed6;
+}
+
+.pin-draft {
+  background: #868e96;
+  opacity: 0.85;
+}
+
+.leaflet-popup-content-wrapper {
+  border-radius: 10px;
+}
+
+.leaflet-popup-content {
+  margin: 14px 16px;
+  min-width: 220px;
+}
+
+.marker-info .marker-title {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  word-break: break-word;
+  user-select: text;
+}
+
+.badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: #fff;
+}
+
+.badge-food {
+  background: #e8590c;
+}
+
+.badge-fun {
+  background: #1c7ed6;
+}
+
+.marker-info .marker-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #495057;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.marker-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #f1f3f5;
+}
+
+.link-btn {
+  padding: 3px 10px;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.link-edit {
+  color: #495057;
+  background: #f1f3f5;
+}
+
+.link-edit:hover {
+  background: #e9ecef;
+}
+
+.link-delete {
+  color: #e03131;
+  background: #fff5f5;
+}
+
+.link-delete:hover {
+  background: #ffe3e3;
+}
+
+.confirm-box .confirm-text {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #2b2b2b;
+  word-break: break-word;
+}
+
+.confirm-box .form-error {
+  margin-bottom: 8px;
+}
+
+.btn-danger {
+  color: #fff;
+  background: #e03131;
+}
+
+.btn-danger:hover {
+  background: #c92a2a;
+}
+
+.marker-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.marker-form .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.marker-form label,
+.marker-form .field-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #495057;
+}
+
+.marker-form input[type="text"],
+.marker-form textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid #ced4da;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  outline: none;
+  resize: none;
+  user-select: text;
+}
+
+.marker-form input[type="text"]:focus,
+.marker-form textarea:focus {
+  border-color: #e8590c;
+  box-shadow: 0 0 0 2px rgba(232, 89, 12, 0.15);
+}
+
+.category-group {
+  display: flex;
+  gap: 8px;
+}
+
+.category-option {
+  flex: 1;
+  cursor: pointer;
+}
+
+.category-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.category-option span {
+  display: block;
+  padding: 6px 0;
+  text-align: center;
+  font-weight: 500;
+  color: #495057;
+  background: #f1f3f5;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  transition: all 0.15s;
+}
+
+.category-option input[value="food"]:checked + span {
+  color: #fff;
+  background: #e8590c;
+}
+
+.category-option input[value="fun"]:checked + span {
+  color: #fff;
+  background: #1c7ed6;
+}
+
+.category-option input:focus-visible + span {
+  border-color: #343a40;
+}
+
+.form-error {
+  margin: 0;
+  font-size: 12px;
+  color: #e03131;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.btn-cancel {
+  color: #495057;
+  background: #f1f3f5;
+}
+
+.btn-cancel:hover {
+  background: #e9ecef;
+}
+
+.btn-save {
+  color: #fff;
+  background: #e8590c;
+}
+
+.btn-save:hover {
+  background: #d9480f;
+}
+
+.leaflet-control-attribution {
+  padding: 2px 8px;
+  font-size: 11px;
+  color: #495057;
+  background: rgba(255, 255, 255, 0.8) !important;
+  border-radius: 4px 0 0 0;
+}
+
+@media (max-width: 700px) {
+  .panel {
+    top: 10px;
+    left: 10px;
+    width: 180px;
+    padding: 12px 14px;
+  }
+
+  .panel h1 {
+    font-size: 16px;
+  }
+}

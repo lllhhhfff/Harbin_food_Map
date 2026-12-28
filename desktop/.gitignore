@@ -1,0 +1,8 @@
+node_modules/
+scripts/.tile-cache/
+data/
+dist/
+
+# 由 build-map 脚本生成
+assets/harbin-map.jpg
+assets/map-meta.json

@@ -1,0 +1,20 @@
+{
+  "name": "harbin-food-map",
+  "productName": "哈尔滨美食地图",
+  "version": "1.0.0",
+  "private": true,
+  "description": "哈尔滨美食地图（离线版）",
+  "main": "main.js",
+  "scripts": {
+    "build:map": "node scripts/build-map.mjs",
+    "build:icon": "node scripts/build-icon.mjs",
+    "start": "electron .",
+    "test:smoke": "electron scripts/smoke-test.cjs",
+    "package": "node scripts/package.mjs"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2",
+    "sharp": "^0.35.6"
+  }
+}
